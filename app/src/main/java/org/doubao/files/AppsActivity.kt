@@ -62,17 +62,25 @@ class AppsActivity : Activity() {
         top.gravity = Gravity.CENTER_VERTICAL
         top.setPadding(Ui.dp(this, 10f), Ui.dp(this, 14f), Ui.dp(this, 10f), Ui.dp(this, 6f))
         top.background = Ui.rounded("#141821", 0f, this)
-        val back = Ui.button(this, "← 返回")
+        val back = Ui.circle(this, "←", 36f, Ui.SURFACE2, Ui.TEXT, 15f)
         back.setOnClickListener { finish() }
         top.addView(back)
-        val title = Ui.label(this, "已安装应用", 17f, Ui.TEXT, true)
-        title.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        top.addView(title)
-        root.addView(top)
 
+        val titleBox = LinearLayout(this)
+        titleBox.orientation = LinearLayout.VERTICAL
+        titleBox.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        val titleLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        titleLp.leftMargin = Ui.dp(this, 12f)
+        titleBox.layoutParams = titleLp
+        val title = Ui.label(this, "已安装应用", 19f, Ui.TEXT, true)
+        titleBox.addView(title)
         countText = Ui.muted(this, "加载中…", 11.5f)
-        countText.setPadding(Ui.dp(this, 14f), 0, Ui.dp(this, 14f), Ui.dp(this, 6f))
-        root.addView(countText)
+        countText.setPadding(0, Ui.dp(this, 1f), 0, 0)
+        titleBox.addView(countText)
+        top.addView(titleBox)
+        root.addView(top)
 
         val search = EditText(this)
         search.hint = "搜索应用名或包名"
@@ -80,12 +88,12 @@ class AppsActivity : Activity() {
         search.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         search.setTextColor(Color.parseColor(Ui.TEXT))
         search.setHintTextColor(Color.parseColor(Ui.MUTED))
-        search.background = Ui.rounded(Ui.CARD2, 10f, this)
-        search.setPadding(Ui.dp(this, 12f), Ui.dp(this, 8f), Ui.dp(this, 12f), Ui.dp(this, 8f))
+        search.background = Ui.rounded(Ui.SURFACE2, 20f, this)
+        search.setPadding(Ui.dp(this, 16f), Ui.dp(this, 10f), Ui.dp(this, 16f), Ui.dp(this, 10f))
         val sLp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         )
-        sLp.setMargins(Ui.dp(this, 14f), 0, Ui.dp(this, 14f), Ui.dp(this, 8f))
+        sLp.setMargins(Ui.dp(this, 14f), Ui.dp(this, 6f), Ui.dp(this, 14f), Ui.dp(this, 8f))
         search.layoutParams = sLp
         root.addView(search)
 
@@ -138,12 +146,12 @@ class AppsActivity : Activity() {
         row.gravity = Gravity.CENTER_VERTICAL
         row.setPadding(Ui.dp(this, 14f), Ui.dp(this, 9f), Ui.dp(this, 14f), Ui.dp(this, 9f))
         row.layoutParams = android.widget.AbsListView.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 58f)
+            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 60f)
         )
 
         val icon = ImageView(this)
         icon.scaleType = ImageView.ScaleType.FIT_CENTER
-        icon.layoutParams = LinearLayout.LayoutParams(Ui.dp(this, 36f), Ui.dp(this, 36f))
+        icon.layoutParams = LinearLayout.LayoutParams(Ui.dp(this, 40f), Ui.dp(this, 40f))
         row.addView(icon)
 
         val box = LinearLayout(this)
@@ -153,18 +161,23 @@ class AppsActivity : Activity() {
         box.layoutParams = lp
 
         val label = TextView(this)
-        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+        label.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
         label.setTextColor(Color.parseColor(Ui.TEXT))
         label.maxLines = 1
         label.ellipsize = TextUtils.TruncateAt.END
 
         val sub = TextView(this)
-        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+        sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         sub.setTextColor(Color.parseColor(Ui.MUTED))
         sub.maxLines = 1
         sub.ellipsize = TextUtils.TruncateAt.END
 
         box.addView(label)
+        val subLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        subLp.topMargin = Ui.dp(this, 2f)
+        sub.layoutParams = subLp
         box.addView(sub)
         row.addView(box)
         row.tag = Holder(icon, label, sub)

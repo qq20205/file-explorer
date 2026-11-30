@@ -47,10 +47,10 @@ class LinkActivity : Activity() {
         val top = LinearLayout(this)
         top.orientation = LinearLayout.HORIZONTAL
         top.gravity = Gravity.CENTER_VERTICAL
-        val back = Ui.button(this, "← 返回")
+        val back = Ui.circle(this, "←", 36f, Ui.SURFACE2, Ui.TEXT, 15f)
         back.setOnClickListener { finish() }
         top.addView(back)
-        val title = Ui.label(this, "双向互联", 17f, Ui.TEXT, true)
+        val title = Ui.label(this, "双向互联", 19f, Ui.TEXT, true)
         title.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         top.addView(title)
         root.addView(top)

@@ -23,7 +23,10 @@ object Ui {
     const val OK = "#3DDC84"
     const val BAD = "#FF6B6B"
     const val WARN = "#FFC65C"
-    const val ROW_SEL = "#2A3A55"
+    const val ROW_SEL = "#1B2637"
+    const val SURFACE = "#161A22"
+    const val SURFACE2 = "#1F2530"
+    const val LINE = "#232936"
 
     fun dp(ctx: Context, v: Float): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, ctx.resources.displayMetrics).toInt()
@@ -55,24 +58,93 @@ object Ui {
     fun muted(ctx: Context, text: String, sizeSp: Float = 12f): TextView =
         label(ctx, text, sizeSp, MUTED, false)
 
-    fun button(ctx: Context, text: String, primary: Boolean = false): Button {
-        val b = Button(ctx)
+    fun button(ctx: Context, text: String, primary: Boolean = false): TextView {
+        val b = TextView(ctx)
         b.text = text
-        b.isAllCaps = false
+        b.gravity = Gravity.CENTER
         b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12.5f)
-        b.setTextColor(Color.WHITE)
-        b.background = rounded(if (primary) "#2A6FDB" else CARD2, 10f, ctx)
+        b.setTextColor(Color.parseColor(if (primary) "#FFFFFF" else TEXT))
+        b.background = rounded(if (primary) "#2F6FDC" else SURFACE2, 18f, ctx)
+        b.setPadding(dp(ctx, 16f), dp(ctx, 9f), dp(ctx, 16f), dp(ctx, 9f))
+        b.isClickable = true
+        b.isFocusable = true
         val lp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.WRAP_CONTENT,
             ViewGroup.LayoutParams.WRAP_CONTENT
         )
         lp.rightMargin = dp(ctx, 8f)
-        lp.topMargin = dp(ctx, 6f)
         b.layoutParams = lp
-        b.setPadding(dp(ctx, 14f), dp(ctx, 6f), dp(ctx, 14f), dp(ctx, 6f))
-        b.minHeight = 0
-        b.minimumHeight = 0
         return b
+    }
+
+    /** 圆形图标按钮 */
+    fun circle(
+        ctx: Context,
+        text: String,
+        sizeDp: Float = 38f,
+        bg: String = SURFACE2,
+        fg: String = TEXT,
+        sizeSp: Float = 15f
+    ): TextView {
+        val t = TextView(ctx)
+        t.text = text
+        t.gravity = Gravity.CENTER
+        t.setTextSize(TypedValue.COMPLEX_UNIT_SP, sizeSp)
+        t.setTextColor(Color.parseColor(fg))
+        t.background = rounded(bg, sizeDp / 2f, ctx)
+        t.layoutParams = LinearLayout.LayoutParams(dp(ctx, sizeDp), dp(ctx, sizeDp))
+        t.isClickable = true
+        return t
+    }
+
+    /** 底部操作栏项：图标 + 小字 */
+    fun navItem(
+        ctx: Context,
+        emoji: String,
+        text: String,
+        active: Boolean = false,
+        danger: Boolean = false
+    ): LinearLayout {
+        val box = LinearLayout(ctx)
+        box.orientation = LinearLayout.VERTICAL
+        box.gravity = Gravity.CENTER
+        box.isClickable = true
+        val color = when {
+            danger -> BAD
+            active -> ACCENT
+            else -> MUTED
+        }
+        val ic = label(ctx, emoji, 15f, color)
+        ic.gravity = Gravity.CENTER
+        box.addView(ic)
+        val tx = label(ctx, text, 10.5f, color)
+        tx.gravity = Gravity.CENTER
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.topMargin = dp(ctx, 1f)
+        tx.layoutParams = lp
+        box.addView(tx)
+        return box
+    }
+
+    /** 顶部标签页：文字 + 下划线指示 */
+    fun tab(ctx: Context, text: String, active: Boolean): LinearLayout {
+        val box = LinearLayout(ctx)
+        box.orientation = LinearLayout.VERTICAL
+        box.gravity = Gravity.CENTER_HORIZONTAL
+        val tx = label(ctx, text, 13f, if (active) ACCENT else MUTED, active)
+        tx.gravity = Gravity.CENTER
+        box.addView(tx)
+        val ind = View(ctx)
+        ind.setBackgroundColor(Color.parseColor(if (active) ACCENT else "#00000000"))
+        val lp = LinearLayout.LayoutParams(dp(ctx, 18f), dp(ctx, 2.5f))
+        lp.topMargin = dp(ctx, 5f)
+        ind.layoutParams = lp
+        box.addView(ind)
+        box.setPadding(dp(ctx, 9f), dp(ctx, 8f), dp(ctx, 9f), 0)
+        box.isClickable = true
+        return box
     }
 
     fun iconBox(ctx: Context, emoji: String, color: String, sizeDp: Int = 38): TextView {
@@ -103,7 +175,7 @@ object Ui {
 
     fun divider(ctx: Context): View {
         val v = View(ctx)
-        v.setBackgroundColor(Color.parseColor("#2A2F3A"))
+        v.setBackgroundColor(Color.parseColor(LINE))
         v.layoutParams = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(ctx, 1f))
         return v
     }

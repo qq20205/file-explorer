@@ -41,6 +41,7 @@ class FileAdapter(
     }
 
     private class Holder(
+        val leftBar: View,
         val iconBox: FrameLayout,
         val iconImg: ImageView,
         val iconText: TextView,
@@ -59,15 +60,21 @@ class FileAdapter(
         val row = LinearLayout(ctx)
         row.orientation = LinearLayout.HORIZONTAL
         row.gravity = Gravity.CENTER_VERTICAL
-        row.setPadding(Ui.dp(ctx, 12f), Ui.dp(ctx, 8f), Ui.dp(ctx, 12f), Ui.dp(ctx, 8f))
+        row.setPadding(Ui.dp(ctx, 13f), Ui.dp(ctx, 7f), Ui.dp(ctx, 14f), Ui.dp(ctx, 7f))
         row.layoutParams = android.widget.AbsListView.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT,
-            Ui.dp(ctx, 58f)
+            Ui.dp(ctx, 60f)
         )
 
+        val leftBar = View(ctx)
+        leftBar.layoutParams = LinearLayout.LayoutParams(Ui.dp(ctx, 3f), ViewGroup.LayoutParams.MATCH_PARENT)
+        row.addView(leftBar)
+
         val iconBox = FrameLayout(ctx)
-        iconBox.background = Ui.rounded(Ui.CARD2, 10f, ctx)
-        iconBox.layoutParams = LinearLayout.LayoutParams(Ui.dp(ctx, 38f), Ui.dp(ctx, 38f))
+        iconBox.background = Ui.rounded(Ui.CARD2, 12f, ctx)
+        val ibLp = LinearLayout.LayoutParams(Ui.dp(ctx, 40f), Ui.dp(ctx, 40f))
+        ibLp.leftMargin = Ui.dp(ctx, 11f)
+        iconBox.layoutParams = ibLp
 
         val iconText = TextView(ctx)
         iconText.gravity = Gravity.CENTER
@@ -91,22 +98,27 @@ class FileAdapter(
         val textBox = LinearLayout(ctx)
         textBox.orientation = LinearLayout.VERTICAL
         val textLp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        textLp.leftMargin = Ui.dp(ctx, 10f)
+        textLp.leftMargin = Ui.dp(ctx, 12f)
         textBox.layoutParams = textLp
 
         val name = TextView(ctx)
-        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
+        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
         name.setTextColor(Color.parseColor(Ui.TEXT))
         name.maxLines = 1
         name.ellipsize = TextUtils.TruncateAt.MIDDLE
 
         val info = TextView(ctx)
-        info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
+        info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11f)
         info.setTextColor(Color.parseColor(Ui.MUTED))
         info.maxLines = 1
         info.ellipsize = TextUtils.TruncateAt.END
 
         textBox.addView(name)
+        val infoLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        infoLp.topMargin = Ui.dp(ctx, 2f)
+        info.layoutParams = infoLp
         textBox.addView(info)
         row.addView(textBox)
 
@@ -116,7 +128,7 @@ class FileAdapter(
         arrow.setTextColor(Color.parseColor(Ui.MUTED))
         row.addView(arrow)
 
-        row.tag = Holder(iconBox, iconImg, iconText, name, info, arrow)
+        row.tag = Holder(leftBar, iconBox, iconImg, iconText, name, info, arrow)
         return row
     }
 
@@ -134,7 +146,7 @@ class FileAdapter(
         } else {
             val (emoji, color) = Fs.icon(item.name, item.isDir)
             h.iconText.text = emoji
-            h.iconBox.background = Ui.rounded(color, 10f, ctx)
+            h.iconBox.background = Ui.rounded(color, 12f, ctx)
             h.name.text = item.name
             h.info.text = baseInfo(item)
         }
@@ -143,6 +155,7 @@ class FileAdapter(
 
         val sel = isSelected(item)
         row.setBackgroundColor(Color.parseColor(if (sel) Ui.ROW_SEL else Ui.BG))
+        h.leftBar.setBackgroundColor(Color.parseColor(if (sel) Ui.ACCENT else "#00000000"))
     }
 
     private fun baseInfo(item: FileItem): String {
@@ -152,7 +165,7 @@ class FileAdapter(
 
     private fun bindApk(h: Holder, item: FileItem) {
         val path = item.file.absolutePath
-        h.iconBox.background = Ui.rounded("#333B49", 10f, ctx)
+        h.iconBox.background = Ui.rounded("#333B49", 12f, ctx)
         h.iconText.text = "📱"
         h.name.text = item.name
         h.info.text = baseInfo(item)

@@ -41,6 +41,7 @@ class MainActivity : Activity() {
     private var mediaKind: String? = null
 
     private lateinit var titleText: TextView
+    private lateinit var subtitleText: TextView
     private lateinit var crumbBox: LinearLayout
     private lateinit var crumbScroll: HorizontalScrollView
     private lateinit var banner: LinearLayout
@@ -48,10 +49,12 @@ class MainActivity : Activity() {
     private lateinit var storageBox: LinearLayout
     private lateinit var listView: ListView
     private lateinit var emptyText: TextView
-    private lateinit var toolbar: HorizontalScrollView
+    private lateinit var toolbar: LinearLayout
     private lateinit var tabsHost: LinearLayout
 
     private lateinit var adapter: FileAdapter
+    private var activeTab: String? = "内部存储"
+    private var storageExpanded = false
 
     private val selected = LinkedHashSet<File>()
     private var selectionMode = false
@@ -97,8 +100,10 @@ class MainActivity : Activity() {
         adapter = FileAdapter(this) { item -> selected.contains(item.file) }
 
         listView = ListView(this)
-        listView.divider = null
-        listView.dividerHeight = 0
+        listView.divider = android.graphics.drawable.ColorDrawable(Color.parseColor("#1C2129"))
+        listView.dividerHeight = Ui.dp(this, 1f)
+        listView.setPadding(0, Ui.dp(this, 2f), 0, Ui.dp(this, 6f))
+        listView.clipToPadding = false
         listView.adapter = adapter
         listView.setBackgroundColor(Color.parseColor(Ui.BG))
         content.addView(listView, FrameLayout.LayoutParams(
@@ -114,10 +119,13 @@ class MainActivity : Activity() {
 
         root.addView(content)
 
-        toolbar = HorizontalScrollView(this)
+        root.addView(Ui.divider(this))
+        toolbar = LinearLayout(this)
+        toolbar.orientation = LinearLayout.HORIZONTAL
+        toolbar.gravity = Gravity.CENTER_VERTICAL
         toolbar.setBackgroundColor(Color.parseColor("#141821"))
         toolbar.layoutParams = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 56f)
         )
         root.addView(toolbar)
 
@@ -141,6 +149,8 @@ class MainActivity : Activity() {
 
         lastGranted = hasStorage()
         openDir(Fs.EXTERNAL_ROOT)
+        activeTab = "内部存储"
+        rebuildTabs()
     }
 
     // ---------------- 顶部 ----------------
@@ -148,53 +158,86 @@ class MainActivity : Activity() {
     private fun buildTopBar(): LinearLayout {
         val bar = LinearLayout(this)
         bar.orientation = LinearLayout.VERTICAL
-        bar.setPadding(Ui.dp(this, 12f), Ui.dp(this, 14f), Ui.dp(this, 12f), Ui.dp(this, 8f))
+        bar.setPadding(Ui.dp(this, 16f), Ui.dp(this, 16f), Ui.dp(this, 10f), Ui.dp(this, 4f))
         bar.background = Ui.rounded("#141821", 0f, this)
 
         val row1 = LinearLayout(this)
         row1.orientation = LinearLayout.HORIZONTAL
         row1.gravity = Gravity.CENTER_VERTICAL
 
-        val up = Ui.button(this, "↑ 上一级")
-        up.setOnClickListener { goUp() }
-        row1.addView(up)
+        val titleBox = LinearLayout(this)
+        titleBox.orientation = LinearLayout.VERTICAL
+        titleBox.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
 
         titleText = TextView(this)
-        titleText.text = "文件管家"
-        titleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+        titleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 19f)
         titleText.setTextColor(Color.parseColor(Ui.TEXT))
         titleText.setTypeface(Typeface.DEFAULT_BOLD)
         titleText.maxLines = 1
         titleText.ellipsize = TextUtils.TruncateAt.MIDDLE
-        titleText.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        row1.addView(titleText)
+        titleBox.addView(titleText)
+
+        subtitleText = TextView(this)
+        subtitleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
+        subtitleText.setTextColor(Color.parseColor(Ui.MUTED))
+        subtitleText.maxLines = 1
+        subtitleText.ellipsize = TextUtils.TruncateAt.END
+        val subLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        subLp.topMargin = Ui.dp(this, 2f)
+        subtitleText.layoutParams = subLp
+        titleBox.addView(subtitleText)
+
+        row1.addView(titleBox)
+
+        val search = Ui.circle(this, "🔍", 36f, Ui.SURFACE2, Ui.TEXT, 14f)
+        search.setOnClickListener { searchDialog() }
+        row1.addView(search)
+
+        val more = Ui.circle(this, "⋮", 36f, Ui.SURFACE2, Ui.TEXT, 16f)
+        val moreLp = LinearLayout.LayoutParams(Ui.dp(this, 36f), Ui.dp(this, 36f))
+        moreLp.leftMargin = Ui.dp(this, 8f)
+        more.layoutParams = moreLp
+        more.setOnClickListener { showMainMenu() }
+        row1.addView(more)
 
         bar.addView(row1)
 
-        crumbScroll = HorizontalScrollView(this)
-        crumbScroll.isHorizontalScrollBarEnabled = false
-        crumbScroll.layoutParams = LinearLayout.LayoutParams(
+        val crumbRow = LinearLayout(this)
+        crumbRow.orientation = LinearLayout.HORIZONTAL
+        crumbRow.gravity = Gravity.CENTER_VERTICAL
+        val crumbLp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         )
+        crumbLp.topMargin = Ui.dp(this, 10f)
+        crumbRow.layoutParams = crumbLp
+
+        val up = Ui.circle(this, "↑", 28f, "#1B2029", Ui.MUTED, 13f)
+        up.setOnClickListener { goUp() }
+        crumbRow.addView(up)
+
+        crumbScroll = HorizontalScrollView(this)
+        crumbScroll.isHorizontalScrollBarEnabled = false
+        val scrollLp = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        scrollLp.leftMargin = Ui.dp(this, 10f)
+        crumbScroll.layoutParams = scrollLp
         crumbBox = LinearLayout(this)
         crumbBox.orientation = LinearLayout.HORIZONTAL
         crumbBox.gravity = Gravity.CENTER_VERTICAL
         crumbScroll.addView(crumbBox)
-        val lp = LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        )
-        lp.topMargin = Ui.dp(this, 4f)
-        crumbScroll.layoutParams = lp
-        bar.addView(crumbScroll)
+        crumbRow.addView(crumbScroll)
 
+        bar.addView(crumbRow)
         return bar
     }
 
     private fun buildBanner(): LinearLayout {
         banner = LinearLayout(this)
-        banner.orientation = LinearLayout.VERTICAL
-        banner.setPadding(Ui.dp(this, 14f), Ui.dp(this, 12f), Ui.dp(this, 14f), Ui.dp(this, 12f))
-        banner.background = Ui.rounded("#1E2530", 12f, this)
+        banner.orientation = LinearLayout.HORIZONTAL
+        banner.gravity = Gravity.CENTER_VERTICAL
+        banner.setPadding(Ui.dp(this, 14f), Ui.dp(this, 10f), Ui.dp(this, 12f), Ui.dp(this, 10f))
+        banner.background = Ui.rounded("#2A2318", 12f, this)
         val lp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         )
@@ -202,18 +245,12 @@ class MainActivity : Activity() {
         banner.layoutParams = lp
         banner.visibility = View.GONE
 
-        bannerText = Ui.label(this, "", 12.5f, Ui.WARN, true)
+        bannerText = Ui.label(this, "", 12f, Ui.WARN, false)
+        bannerText.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         banner.addView(bannerText)
 
-        val detail = Ui.muted(
-            this,
-            "Android 11 起需手动授予「所有文件访问」才能读写整个存储；也可以只浏览，部分目录仍可读。",
-            10.5f
-        )
-        detail.setPadding(0, Ui.dp(this, 4f), 0, 0)
-        banner.addView(detail)
-
         val b = Ui.button(this, "去授权", true)
+        b.setTextSize(TypedValue.COMPLEX_UNIT_SP, 11.5f)
         b.setOnClickListener { requestStorage() }
         banner.addView(b)
 
@@ -223,13 +260,17 @@ class MainActivity : Activity() {
     private fun buildStorageCard(): LinearLayout {
         storageBox = LinearLayout(this)
         storageBox.orientation = LinearLayout.VERTICAL
-        storageBox.setPadding(Ui.dp(this, 14f), Ui.dp(this, 12f), Ui.dp(this, 14f), Ui.dp(this, 12f))
-        storageBox.background = Ui.rounded(Ui.CARD, 14f, this)
+        storageBox.setPadding(Ui.dp(this, 14f), Ui.dp(this, 10f), Ui.dp(this, 14f), Ui.dp(this, 10f))
+        storageBox.background = Ui.rounded(Ui.CARD, 12f, this)
         val lp = LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
         )
         lp.setMargins(Ui.dp(this, 12f), Ui.dp(this, 8f), Ui.dp(this, 12f), 0)
         storageBox.layoutParams = lp
+        storageBox.setOnClickListener {
+            storageExpanded = !storageExpanded
+            updateStorage()
+        }
         return storageBox
     }
 
@@ -242,7 +283,7 @@ class MainActivity : Activity() {
 
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
-        row.setPadding(Ui.dp(this, 12f), Ui.dp(this, 8f), Ui.dp(this, 12f), Ui.dp(this, 4f))
+        row.setPadding(Ui.dp(this, 8f), 0, Ui.dp(this, 8f), 0)
 
         val tabs = ArrayList<Pair<String, () -> Unit>>()
         tabs.add("内部存储" to { openDir(Fs.EXTERNAL_ROOT) })
@@ -250,27 +291,21 @@ class MainActivity : Activity() {
         tabs.add("视频" to { openMedia(MediaIndex.VIDEO) })
         tabs.add("音频" to { openMedia(MediaIndex.AUDIO) })
         tabs.add("文档" to { openFirstExisting("Documents", "Download") })
-        tabs.add("下载" to { openFirstExisting("Download", "Downloads") })
         tabs.add("安装包" to { filterByExt("apk") })
         tabs.add("压缩包" to { filterByExt("zip") })
-        tabs.add("应用目录" to { openDir(appPrivateDir()) })
-        tabs.add("已装应用" to {
-            startActivity(Intent(this, AppsActivity::class.java))
-        })
-
-        // root 拿到之后才出现：真正能进 /data 这类普通 App 拿不到的目录
         if (rootGranted == true) {
             tabs.add("🔓 /data" to { openDir(java.io.File("/data")) })
             tabs.add("🔓 /system" to { openDir(java.io.File("/system")) })
-            tabs.add("🔓 /data/app" to { openDir(java.io.File("/data/app")) })
-        } else {
-            tabs.add("解锁 root 目录 →" to { rootDialog() })
         }
 
         tabs.forEach { (label, action) ->
-            val chip = Ui.chip(this, label)
-            chip.setOnClickListener { action() }
-            row.addView(chip)
+            val item = Ui.tab(this, label, activeTab == label)
+            item.setOnClickListener {
+                action()
+                activeTab = label
+                rebuildTabs()
+            }
+            row.addView(item)
         }
 
         scroll.addView(row)
@@ -295,15 +330,24 @@ class MainActivity : Activity() {
     }
 
     private fun updateTitle() {
+        val items = adapter.items
+        val size = items.sumOf { it.size }
         titleText.text = when {
             selectionMode -> "已选择 ${selected.size} 项"
-            filterExt != null -> filterLabel() + " · 共 ${adapter.items.size} 项"
+            filterExt != null -> filterLabel()
             searchKey != null -> "搜索：${searchKey}"
-            mediaKind != null -> MediaIndex.label(mediaKind!!) +
-                " · 共 ${adapter.items.size} 项 · " +
-                Fs.humanSize(adapter.items.sumOf { it.size })
-            rootMode -> currentDir.absolutePath
-            else -> "文件管家"
+            mediaKind != null -> MediaIndex.label(mediaKind!!)
+            rootMode -> currentDir.name.ifEmpty { "/" }
+            Fs.canonical(currentDir) == Fs.canonical(Fs.EXTERNAL_ROOT) -> "内部存储"
+            else -> currentDir.name.ifEmpty { "文件管家" }
+        }
+        subtitleText.text = buildString {
+            if (items.isEmpty()) append("暂无文件") else {
+                append("${items.size} 项")
+                if (size > 0) append("  ·  ${Fs.humanSize(size)}")
+            }
+            if (rootMode) append("  ·  root")
+            if (clipboard.isNotEmpty()) append("  ·  剪贴板 ${clipboard.size} 项")
         }
     }
 
@@ -315,7 +359,6 @@ class MainActivity : Activity() {
         val cur = Fs.canonical(currentDir)
 
         if (rootMode) {
-            // root 目录：从 / 开始逐段列
             parts.add("/" to File("/"))
             var acc = File("/")
             cur.trim('/').split('/').filter { it.isNotEmpty() }.forEach { seg ->
@@ -337,24 +380,22 @@ class MainActivity : Activity() {
 
         parts.forEachIndexed { index, pair ->
             if (index > 0) {
-                val sep = Ui.muted(this, "›", 12f)
-                sep.setPadding(Ui.dp(this, 4f), 0, Ui.dp(this, 4f), 0)
+                val sep = Ui.muted(this, "›", 11f)
+                sep.setPadding(Ui.dp(this, 3f), 0, Ui.dp(this, 3f), 0)
                 crumbBox.addView(sep)
             }
             val isLast = index == parts.size - 1
             val tv = Ui.label(
                 this,
                 pair.first,
-                12.5f,
-                if (isLast) Ui.ACCENT else Ui.MUTED,
+                if (isLast) 12.5f else 12f,
+                if (isLast) Ui.TEXT else Ui.MUTED,
                 isLast
             )
-            tv.setPadding(Ui.dp(this, 6f), Ui.dp(this, 4f), Ui.dp(this, 6f), Ui.dp(this, 4f))
-            tv.setOnClickListener { openDir(pair.second) }
+            tv.setPadding(Ui.dp(this, 5f), Ui.dp(this, 3f), Ui.dp(this, 5f), Ui.dp(this, 3f))
+            if (!isLast) tv.setOnClickListener { openDir(pair.second) }
             crumbBox.addView(tv)
         }
-
-        crumbScroll.post { crumbScroll.fullScroll(View.FOCUS_RIGHT) }
     }
 
     private fun updateBanner() {
@@ -372,36 +413,70 @@ class MainActivity : Activity() {
     private fun updateStorage() {
         storageBox.removeAllViews()
 
+        var freeSum = 0L
+        var totalSum = 0L
+        listOf(Environment.getDataDirectory(), Fs.EXTERNAL_ROOT).forEach { dir ->
+            try {
+                val st = StatFs(dir.absolutePath)
+                freeSum += st.availableBlocksLong * st.blockSizeLong
+                totalSum += st.blockCountLong * st.blockSizeLong
+            } catch (e: Exception) {
+            }
+        }
+
         val head = LinearLayout(this)
         head.orientation = LinearLayout.HORIZONTAL
         head.gravity = Gravity.CENTER_VERTICAL
+
         val title = Ui.label(this, "存储空间", 12f, Ui.TEXT, true)
-        title.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         head.addView(title)
 
-        val rootChip = Ui.label(
-            this,
-            when (rootGranted) {
-                true -> "root 已获取"
-                false -> "root 未获取"
-                null -> "root 未检测"
-            },
-            10.5f,
-            when (rootGranted) {
-                true -> Ui.OK
-                false -> Ui.WARN
-                null -> Ui.MUTED
-            },
-            false
+        val freeText = if (totalSum > 0) {
+            "可用 ${Fs.humanSize(freeSum)} / 共 ${Fs.humanSize(totalSum)}"
+        } else "无法读取"
+        val free = Ui.muted(this, freeText, 11f)
+        free.gravity = Gravity.END
+        free.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        head.addView(free)
+
+        val caret = Ui.label(this, if (storageExpanded) "▴" else "▾", 11f, Ui.MUTED)
+        val caretLp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT
         )
-        rootChip.setPadding(Ui.dp(this, 8f), Ui.dp(this, 3f), Ui.dp(this, 8f), Ui.dp(this, 3f))
-        rootChip.background = Ui.rounded(Ui.CARD2, 7f, this)
-        rootChip.setOnClickListener { rootDialog() }
-        head.addView(rootChip)
+        caretLp.leftMargin = Ui.dp(this, 6f)
+        caret.layoutParams = caretLp
+        head.addView(caret)
         storageBox.addView(head)
+
+        if (!storageExpanded) return
 
         addStorageRow("内部存储", Environment.getDataDirectory())
         addStorageRow("外置存储", Fs.EXTERNAL_ROOT)
+
+        val rootRow = LinearLayout(this)
+        rootRow.orientation = LinearLayout.HORIZONTAL
+        rootRow.gravity = Gravity.CENTER_VERTICAL
+        val rp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        rp.topMargin = Ui.dp(this, 10f)
+        rootRow.layoutParams = rp
+        val rootDot = Ui.label(this, "●", 11f, when (rootGranted) {
+            true -> Ui.OK
+            false -> Ui.BAD
+            null -> Ui.MUTED
+        })
+        rootRow.addView(rootDot)
+        val rootLabel = Ui.muted(this, when (rootGranted) {
+            true -> "  root 已授权，可浏览 /data /system"
+            false -> "  root 未授权"
+            null -> "  root 未检测"
+        }, 11f)
+        rootLabel.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        rootRow.addView(rootLabel)
+        rootRow.addView(Ui.label(this, "设置 ›", 11f, Ui.ACCENT))
+        rootRow.setOnClickListener { rootDialog() }
+        storageBox.addView(rootRow)
     }
 
     private fun addStorageRow(label: String, dir: File) {
@@ -419,81 +494,94 @@ class MainActivity : Activity() {
 
         val head = LinearLayout(this)
         head.orientation = LinearLayout.HORIZONTAL
-        val name = Ui.label(this, label, 12f, Ui.TEXT, true)
+        val hl = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        hl.topMargin = Ui.dp(this, 12f)
+        head.layoutParams = hl
+        val name = Ui.label(this, label, 11.5f, Ui.TEXT, false)
         name.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         head.addView(name)
-        head.addView(Ui.muted(this, "可用 ${Fs.humanSize(free)} / 共 ${Fs.humanSize(total)}", 11f))
+        head.addView(Ui.muted(this, "${Fs.humanSize(used)} / ${Fs.humanSize(total)}", 10.5f))
         storageBox.addView(head)
 
         val bar = Ui.bar(this)
-        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 8f))
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 5f))
         lp.topMargin = Ui.dp(this, 5f)
-        lp.bottomMargin = Ui.dp(this, 8f)
         bar.layoutParams = lp
         bar.fraction = used.toFloat() / total.toFloat()
         storageBox.addView(bar)
     }
 
     private fun updateToolbar() {
-        val row = LinearLayout(this)
-        row.orientation = LinearLayout.HORIZONTAL
-        row.setPadding(Ui.dp(this, 10f), Ui.dp(this, 4f), Ui.dp(this, 10f), Ui.dp(this, 10f))
+        toolbar.removeAllViews()
 
-        fun addButton(text: String, primary: Boolean = false, action: () -> Unit) {
-            val b = Ui.button(this, text, primary)
-            b.setOnClickListener { action() }
-            row.addView(b)
+        fun addItem(emoji: String, text: String, active: Boolean = false, danger: Boolean = false, action: () -> Unit) {
+            val item = Ui.navItem(this, emoji, text, active, danger)
+            item.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f)
+            item.setOnClickListener { action() }
+            toolbar.addView(item)
         }
 
         if (selectionMode) {
-            addButton("全选") {
+            addItem("☑", "全选") {
                 adapter.items.forEach { selected.add(it.file) }
                 updateChrome()
                 adapter.notifyDataSetChanged()
             }
-            addButton("复制", true) { setClipboard(CLIP_COPY) }
-            addButton("剪切") { setClipboard(CLIP_CUT) }
-            addButton("删除") { confirmDelete() }
-            if (selected.size == 1) addButton("重命名") { renameSelected() }
-            addButton("更多") { showMoreMenu() }
-            addButton("取消") { exitSelection() }
+            addItem("📋", "复制", true) { setClipboard(CLIP_COPY) }
+            addItem("✂", "剪切") { setClipboard(CLIP_CUT) }
+            addItem("🗑", "删除", false, true) { confirmDelete() }
+            addItem("⋯", "更多") { showMoreMenu() }
+            addItem("✕", "取消") { exitSelection() }
         } else {
-            addButton("新建文件夹", true) { createFolder() }
-            addButton("排序") { sortDialog() }
-            addButton("搜索") { searchDialog() }
-            addButton(rootLabel()) { rootDialog() }
-            addButton("打开方式") { openWithSettings() }
-            addButton("快传") {
+            addItem("＋", "新建") { createFolder() }
+            addItem("⇅", "排序") { sortDialog() }
+            addItem("✈", "快传") {
                 val i = Intent(this, ShareActivity::class.java)
                     .putExtra("path", currentDir.absolutePath)
                 startActivity(i)
             }
-            addButton("已装应用") { startActivity(Intent(this, AppsActivity::class.java)) }
-            addButton("互联") { startActivity(Intent(this, LinkActivity::class.java)) }
-            addButton("隐藏文件: " + if (showHidden) "显示" else "隐藏") {
-                showHidden = !showHidden
-                savePrefs()
-                refresh()
-                updateChrome()
+            addItem("⇄", "互联", Link.connected()) {
+                startActivity(Intent(this, LinkActivity::class.java))
             }
-            addButton("全选") {
-                selectionMode = true
-                adapter.items.forEach { selected.add(it.file) }
-                updateChrome()
-                adapter.notifyDataSetChanged()
-            }
-            if (clipboard.isNotEmpty()) {
-                addButton("粘贴 ${clipboard.size} 项", true) { paste() }
-                addButton("清空剪贴板") {
-                    clipboard.clear()
-                    clipboardMode = CLIP_NONE
-                    updateToolbar()
+            addItem("⋯", "更多") { showMainMenu() }
+        }
+    }
+
+    private fun showMainMenu() {
+        val items = ArrayList<String>()
+        items.add("已安装应用")
+        items.add("当前位置信息")
+        items.add("打开方式设置")
+        items.add("隐藏文件：" + if (showHidden) "显示中" else "已隐藏")
+        items.add("下载目录")
+        items.add(if (rootGranted == true) "root 目录（/data、/system）" else "获取 root 权限")
+        AlertDialog.Builder(this)
+            .setTitle("更多")
+            .setItems(items.toTypedArray()) { _, which ->
+                when (which) {
+                    0 -> startActivity(Intent(this, AppsActivity::class.java))
+                    1 -> showDetail()
+                    2 -> openWithSettings()
+                    3 -> {
+                        showHidden = !showHidden
+                        savePrefs()
+                        refresh()
+                        updateChrome()
+                    }
+                    4 -> openFirstExisting("Download", "Downloads")
+                    5 -> if (rootGranted == true) {
+                        AlertDialog.Builder(this)
+                            .setTitle("root 目录")
+                            .setItems(arrayOf("/data", "/system", "/data/app")) { _, i ->
+                                openDir(java.io.File(arrayOf("/data", "/system", "/data/app")[i]))
+                            }
+                            .show()
+                    } else rootDialog()
                 }
             }
-        }
-
-        toolbar.removeAllViews()
-        toolbar.addView(row)
+            .show()
     }
 
     // ---------------- 导航 ----------------
@@ -518,6 +606,7 @@ class MainActivity : Activity() {
             }
         }
         currentDir = dir
+        activeTab = null
         searchKey = null
         filterExt = null
         mediaKind = null
@@ -972,7 +1061,7 @@ class MainActivity : Activity() {
     }
 
     private fun showDetail() {
-        val f = selected.firstOrNull() ?: return
+        val f = selected.firstOrNull() ?: currentDir
         val sb = StringBuilder()
         sb.append("路径：").append(f.absolutePath).append("\n")
         sb.append("类型：").append(if (f.isDirectory) "文件夹" else Fs.mime(f.name)).append("\n")

@@ -115,7 +115,7 @@ class PlayerActivity : Activity() {
         topBar.layoutParams = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.TOP
         )
-        val back = Ui.button(this, "← 返回")
+        val back = Ui.circle(this, "←", 36f, Ui.SURFACE2, Ui.TEXT, 15f)
         back.setOnClickListener { finish() }
         topBar.addView(back)
 
