@@ -77,6 +77,12 @@
             android:theme="@android:style/Theme.Material.NoActionBar" />
 
         <activity
+            android:name=".LinkActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
+        <activity
             android:name=".AppsActivity"
             android:configChanges="orientation|screenSize|keyboardHidden"
             android:exported="false"

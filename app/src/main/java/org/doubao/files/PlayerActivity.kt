@@ -1,6 +1,7 @@
 package org.doubao.files
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Color
 import android.media.MediaPlayer
@@ -17,26 +18,32 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.SeekBar
 import android.widget.TextView
+import android.widget.Toast
 import android.widget.VideoView
 import java.io.File
 import java.util.Locale
 
 /**
- * 内置播放器：音频/视频都用 VideoView（底层就是 MediaPlayer）。
- * 纯音频时 VideoView 不留黑底，改显示封面占位。
+ * 内置播放器：支持播放列表（上一个 / 下一个）、播放中删除当前文件。
  */
 class PlayerActivity : Activity() {
 
     private lateinit var video: VideoView
     private lateinit var audioBox: LinearLayout
+    private lateinit var audioName: TextView
     private lateinit var seek: SeekBar
     private lateinit var timeText: TextView
-    private lateinit var playBtn: Button
     private lateinit var titleText: TextView
+    private lateinit var playBtn: Button
+    private lateinit var prevBtn: Button
+    private lateinit var nextBtn: Button
 
     private val handler = Handler(Looper.getMainLooper())
     private var prepared = false
     private var userSeeking = false
+
+    private val list = ArrayList<File>()
+    private var index = 0
 
     private val ticker = object : Runnable {
         override fun run() {
@@ -45,20 +52,30 @@ class PlayerActivity : Activity() {
         }
     }
 
-    private val path by lazy { intent.getStringExtra("path") ?: "" }
-    private val title by lazy { intent.getStringExtra("title") ?: File(path).name }
+    private fun current(): File? = list.getOrNull(index)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.parseColor("#0B0B0D")
 
-        if (path.isEmpty() || !File(path).exists()) {
-            finish()
-            return
+        val paths = intent.getStringArrayListExtra("paths")
+        if (!paths.isNullOrEmpty()) {
+            paths.forEach { p ->
+                val f = File(p)
+                if (f.exists()) list.add(f)
+            }
+            index = intent.getIntExtra("index", 0).coerceIn(0, (list.size - 1).coerceAtLeast(0))
         }
-
-        val isVideo = Fs.mime(title).startsWith("video/")
+        if (list.isEmpty()) {
+            val p = intent.getStringExtra("path")
+            if (p.isNullOrEmpty() || !File(p).exists()) {
+                finish()
+                return
+            }
+            list.add(File(p))
+            index = 0
+        }
 
         val root = FrameLayout(this)
         root.setBackgroundColor(Color.BLACK)
@@ -69,7 +86,6 @@ class PlayerActivity : Activity() {
         )
         root.addView(video)
 
-        // 纯音频的占位层
         audioBox = LinearLayout(this)
         audioBox.orientation = LinearLayout.VERTICAL
         audioBox.gravity = Gravity.CENTER
@@ -81,18 +97,17 @@ class PlayerActivity : Activity() {
         bigIcon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 64f)
         bigIcon.gravity = Gravity.CENTER
         audioBox.addView(bigIcon)
-        val fileName = TextView(this)
-        fileName.text = title
-        fileName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
-        fileName.setTextColor(Color.parseColor(Ui.TEXT))
-        fileName.gravity = Gravity.CENTER
-        fileName.maxLines = 3
-        fileName.ellipsize = TextUtils.TruncateAt.MIDDLE
-        fileName.setPadding(Ui.dp(this, 24f), Ui.dp(this, 14f), Ui.dp(this, 24f), 0)
-        audioBox.addView(fileName)
-        audioBox.visibility = if (isVideo) View.GONE else View.VISIBLE
+        audioName = TextView(this)
+        audioName.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+        audioName.setTextColor(Color.parseColor(Ui.TEXT))
+        audioName.gravity = Gravity.CENTER
+        audioName.maxLines = 3
+        audioName.ellipsize = TextUtils.TruncateAt.MIDDLE
+        audioName.setPadding(Ui.dp(this, 24f), Ui.dp(this, 14f), Ui.dp(this, 24f), 0)
+        audioBox.addView(audioName)
         root.addView(audioBox)
 
+        // 顶栏
         val topBar = LinearLayout(this)
         topBar.orientation = LinearLayout.HORIZONTAL
         topBar.gravity = Gravity.CENTER_VERTICAL
@@ -105,35 +120,39 @@ class PlayerActivity : Activity() {
         topBar.addView(back)
 
         titleText = TextView(this)
-        titleText.text = title
         titleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
         titleText.setTextColor(Color.parseColor(Ui.TEXT))
         titleText.maxLines = 1
         titleText.ellipsize = TextUtils.TruncateAt.MIDDLE
         titleText.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         topBar.addView(titleText)
+
+        val del = Ui.button(this, "删除")
+        del.setOnClickListener { confirmDelete() }
+        topBar.addView(del)
         root.addView(topBar)
 
-        // 底部控制条
+        // 底部控制
         val bottom = LinearLayout(this)
         bottom.orientation = LinearLayout.VERTICAL
-        bottom.setPadding(Ui.dp(this, 16f), Ui.dp(this, 10f), Ui.dp(this, 16f), Ui.dp(this, 20f))
+        bottom.setPadding(Ui.dp(this, 16f), Ui.dp(this, 10f), Ui.dp(this, 16f), Ui.dp(this, 18f))
         bottom.background = Ui.rounded("#141821", 16f, this)
         val bLp = FrameLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM
         )
-        bLp.setMargins(Ui.dp(this, 10f), 0, Ui.dp(this, 10f), Ui.dp(this, 24f))
+        bLp.setMargins(Ui.dp(this, 10f), 0, Ui.dp(this, 10f), Ui.dp(this, 20f))
         bottom.layoutParams = bLp
 
         seek = SeekBar(this)
         seek.max = 1000
-        seek.layoutParams = LinearLayout.LayoutParams(
+        bottom.addView(seek, LinearLayout.LayoutParams(
             ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
-        )
+        ))
         seek.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
             override fun onProgressChanged(sb: SeekBar?, progress: Int, fromUser: Boolean) {
-                if (fromUser) {
-                    timeText.text = fmt(progress.toLong() * video.duration / 1000) + " / " + fmt(video.duration.toLong())
+                if (fromUser && video.duration > 0) {
+                    timeText.text = fmt(progress.toLong() * video.duration / 1000) +
+                        " / " + fmt(video.duration.toLong())
                 }
             }
 
@@ -146,7 +165,6 @@ class PlayerActivity : Activity() {
                 if (video.duration > 0) video.seekTo((seek.progress.toLong() * video.duration / 1000).toInt())
             }
         })
-        bottom.addView(seek)
 
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
@@ -157,42 +175,103 @@ class PlayerActivity : Activity() {
         timeText.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         row.addView(timeText)
 
-        val back10 = Ui.button(this, "« 10s")
-        back10.setOnClickListener { seekBy(-10000) }
-        row.addView(back10)
+        prevBtn = Ui.button(this, "上一个")
+        prevBtn.setOnClickListener { playAt(index - 1) }
+        row.addView(prevBtn)
 
         playBtn = Ui.button(this, "⏸ 暂停", true)
         playBtn.setOnClickListener { toggle() }
         row.addView(playBtn)
 
-        val fwd10 = Ui.button(this, "10s »")
-        fwd10.setOnClickListener { seekBy(10000) }
-        row.addView(fwd10)
-
+        nextBtn = Ui.button(this, "下一个")
+        nextBtn.setOnClickListener { playAt(index + 1) }
+        row.addView(nextBtn)
         root.addView(bottom)
+
         setContentView(root)
 
         video.setOnPreparedListener { mp: MediaPlayer ->
             prepared = true
             mp.isLooping = false
-            if (isVideo) video.start() else video.start()
+            video.start()
             playBtn.text = "⏸ 暂停"
             updateProgress()
         }
         video.setOnCompletionListener {
-            playBtn.text = "▶ 播放"
-            seek.progress = 0
-            updateProgress()
+            // 播完自动下一个，最后一个则停在结尾
+            if (index < list.size - 1) {
+                playAt(index + 1)
+            } else {
+                playBtn.text = "▶ 播放"
+                seek.progress = 0
+            }
         }
         video.setOnErrorListener { _, what, extra ->
-            android.widget.Toast.makeText(
-                this, "播放失败（what=$what extra=$extra），可能格式不受系统支持", android.widget.Toast.LENGTH_LONG
+            Toast.makeText(
+                this, "播放失败（what=$what extra=$extra），可能格式不受系统支持", Toast.LENGTH_LONG
             ).show()
             true
         }
 
-        video.setVideoPath(path)
-        video.requestFocus()
+        loadCurrent()
+    }
+
+    private fun loadCurrent() {
+        val f = current() ?: return
+        prepared = false
+        seek.progress = 0
+        timeText.text = "00:00 / 00:00"
+        titleText.text = if (list.size > 1) "${index + 1}/${list.size}  ${f.name}" else f.name
+        audioName.text = f.name
+        val isVideo = Fs.mime(f.name).startsWith("video/")
+        audioBox.visibility = if (isVideo) View.GONE else View.VISIBLE
+        video.visibility = if (isVideo) View.VISIBLE else View.INVISIBLE
+        prevBtn.isEnabled = index > 0
+        nextBtn.isEnabled = index < list.size - 1
+        try {
+            video.setVideoPath(f.absolutePath)
+            video.requestFocus()
+        } catch (e: Exception) {
+            Toast.makeText(this, "无法加载：" + f.name, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun playAt(i: Int) {
+        if (i < 0 || i >= list.size) return
+        index = i
+        try {
+            video.stopPlayback()
+        } catch (e: Exception) {
+        }
+        loadCurrent()
+    }
+
+    private fun confirmDelete() {
+        val f = current() ?: return
+        AlertDialog.Builder(this)
+            .setTitle("删除")
+            .setMessage("删除「${f.name}」？此操作不可撤销。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("删除") { _, _ ->
+                try {
+                    video.stopPlayback()
+                } catch (e: Exception) {
+                }
+                val ok = f.delete()
+                if (!ok) {
+                    Toast.makeText(this, "删除失败（可能没有写权限）", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                Toast.makeText(this, "已删除 ${f.name}", Toast.LENGTH_SHORT).show()
+                list.removeAt(index)
+                if (list.isEmpty()) {
+                    finish()
+                } else {
+                    if (index >= list.size) index = list.size - 1
+                    loadCurrent()
+                }
+            }
+            .show()
     }
 
     private fun toggle() {
@@ -204,13 +283,6 @@ class PlayerActivity : Activity() {
             video.start()
             playBtn.text = "⏸ 暂停"
         }
-    }
-
-    private fun seekBy(deltaMs: Int) {
-        if (video.duration <= 0) return
-        val target = (video.currentPosition + deltaMs).coerceIn(0, video.duration)
-        video.seekTo(target)
-        updateProgress()
     }
 
     private fun updateProgress() {
@@ -234,9 +306,6 @@ class PlayerActivity : Activity() {
     override fun onResume() {
         super.onResume()
         handler.post(ticker)
-        if (prepared && !video.isPlaying) {
-            // 从后台回来不自动续播，交给用户点
-        }
     }
 
     override fun onPause() {
@@ -258,9 +327,16 @@ class PlayerActivity : Activity() {
     }
 
     companion object {
-        fun intentFor(ctx: android.content.Context, f: File): Intent =
-            Intent(ctx, PlayerActivity::class.java)
-                .putExtra("path", f.absolutePath)
-                .putExtra("title", f.name)
+        fun intentFor(ctx: android.content.Context, f: File, playlist: List<File>?, index: Int): Intent {
+            val i = Intent(ctx, PlayerActivity::class.java)
+            if (!playlist.isNullOrEmpty()) {
+                i.putStringArrayListExtra("paths", ArrayList(playlist.map { it.absolutePath }))
+                i.putExtra("index", index.coerceIn(0, playlist.size - 1))
+            } else {
+                i.putExtra("path", f.absolutePath)
+            }
+            i.putExtra("title", f.name)
+            return i
+        }
     }
 }

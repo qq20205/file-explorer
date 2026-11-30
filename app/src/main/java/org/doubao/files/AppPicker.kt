@@ -100,16 +100,22 @@ object AppPicker {
         return out
     }
 
-    fun open(ctx: Context, h: Handler, f: File) {
+    fun open(
+        ctx: Context,
+        h: Handler,
+        f: File,
+        playlist: List<File>? = null,
+        index: Int = 0
+    ) {
         if (h.pkg == BUILTIN) {
             ctx.startActivity(
-                PlayerActivity.intentFor(ctx, f).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                PlayerActivity.intentFor(ctx, f, playlist, index).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
             return
         }
         if (h.pkg == VIEWER) {
             ctx.startActivity(
-                ImageViewerActivity.intentFor(ctx, f).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                ImageViewerActivity.intentFor(ctx, f, playlist, index).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             )
             return
         }

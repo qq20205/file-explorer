@@ -1,16 +1,13 @@
 package org.doubao.files
 
 import android.app.Activity
+import android.app.AlertDialog
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Matrix
-import android.graphics.PointF
-import android.graphics.RectF
 import android.os.Bundle
-import android.os.Handler
-import android.os.Looper
 import android.text.TextUtils
 import android.util.TypedValue
 import android.view.GestureDetector
@@ -19,24 +16,32 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
+import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
+import android.widget.Toast
 import java.io.File
 
 /**
- * 内置图片查看器：双指缩放、拖动、双击复位。
- * 大图按 inSampleSize 降采样解码，避免一次把几十 MB 的 JPEG 全展开导致 OOM。
+ * 内置图片查看器：双指缩放、拖动、双击复位，支持上一个 / 下一个 / 删除。
  */
 class ImageViewerActivity : Activity() {
 
     private lateinit var imageView: ImageView
     private lateinit var status: TextView
+    private lateinit var titleText: TextView
+    private lateinit var prevBtn: Button
+    private lateinit var nextBtn: Button
+
     private val matrix = Matrix()
     private var baseMatrix = Matrix()
     private var bitmap: Bitmap? = null
     private var fitted = false
+
+    private val list = ArrayList<File>()
+    private var index = 0
 
     private val scaleDetector by lazy { ScaleGestureDetector(this, scaleListener) }
     private val gestureDetector by lazy {
@@ -50,17 +55,29 @@ class ImageViewerActivity : Activity() {
     private var lastX = 0f
     private var lastY = 0f
 
-    private val path by lazy { intent.getStringExtra("path") ?: "" }
-    private val title by lazy { intent.getStringExtra("title") ?: File(path).name }
+    private fun current(): File? = list.getOrNull(index)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.statusBarColor = Color.BLACK
         window.navigationBarColor = Color.BLACK
 
-        if (path.isEmpty()) {
-            finish()
-            return
+        val paths = intent.getStringArrayListExtra("paths")
+        if (!paths.isNullOrEmpty()) {
+            paths.forEach { p ->
+                val f = File(p)
+                if (f.exists()) list.add(f)
+            }
+            index = intent.getIntExtra("index", 0).coerceIn(0, (list.size - 1).coerceAtLeast(0))
+        }
+        if (list.isEmpty()) {
+            val p = intent.getStringExtra("path")
+            if (p.isNullOrEmpty() || !File(p).exists()) {
+                finish()
+                return
+            }
+            list.add(File(p))
+            index = 0
         }
 
         val root = FrameLayout(this)
@@ -85,28 +102,20 @@ class ImageViewerActivity : Activity() {
         back.setOnClickListener { finish() }
         top.addView(back)
 
-        val name = TextView(this)
-        name.text = title
-        name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
-        name.setTextColor(Color.parseColor(Ui.TEXT))
-        name.maxLines = 1
-        name.ellipsize = TextUtils.TruncateAt.MIDDLE
-        name.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        top.addView(name)
+        titleText = TextView(this)
+        titleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        titleText.setTextColor(Color.parseColor(Ui.TEXT))
+        titleText.maxLines = 1
+        titleText.ellipsize = TextUtils.TruncateAt.MIDDLE
+        titleText.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        top.addView(titleText)
+
+        val del = Ui.button(this, "删除")
+        del.setOnClickListener { confirmDelete() }
+        top.addView(del)
 
         val share = Ui.button(this, "分享")
-        share.setOnClickListener {
-            val f = File(path)
-            val intent = Intent(Intent.ACTION_SEND)
-                .setType(AppPicker.mimeOf(f))
-                .putExtra(Intent.EXTRA_STREAM, LocalFilesProvider.uriFor(f))
-                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-            try {
-                startActivity(Intent.createChooser(intent, "分享图片"))
-            } catch (e: Exception) {
-                android.widget.Toast.makeText(this, "分享失败", android.widget.Toast.LENGTH_SHORT).show()
-            }
-        }
+        share.setOnClickListener { shareCurrent() }
         top.addView(share)
         root.addView(top)
 
@@ -117,7 +126,22 @@ class ImageViewerActivity : Activity() {
         )
         root.addView(status)
 
-        root.setOnClickListener { }
+        val bottom = LinearLayout(this)
+        bottom.orientation = LinearLayout.HORIZONTAL
+        bottom.gravity = Gravity.CENTER
+        bottom.setPadding(Ui.dp(this, 16f), Ui.dp(this, 8f), Ui.dp(this, 16f), Ui.dp(this, 22f))
+        bottom.background = Ui.rounded("#99000000", 0f, this)
+        bottom.layoutParams = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM
+        )
+        prevBtn = Ui.button(this, "‹ 上一张")
+        prevBtn.setOnClickListener { loadAt(index - 1) }
+        bottom.addView(prevBtn)
+        nextBtn = Ui.button(this, "下一张 ›")
+        nextBtn.setOnClickListener { loadAt(index + 1) }
+        bottom.addView(nextBtn)
+        root.addView(bottom)
+
         setContentView(root)
 
         imageView.setOnTouchListener { _, ev ->
@@ -140,14 +164,13 @@ class ImageViewerActivity : Activity() {
             true
         }
 
-        load()
+        loadCurrent()
     }
 
     private val scaleListener = object : ScaleGestureDetector.OnScaleGestureListener {
         override fun onScale(detector: ScaleGestureDetector): Boolean {
             if (!fitted) return false
-            val factor = detector.scaleFactor
-            matrix.postScale(factor, factor, detector.focusX, detector.focusY)
+            matrix.postScale(detector.scaleFactor, detector.scaleFactor, detector.focusX, detector.focusY)
             imageView.imageMatrix = matrix
             return true
         }
@@ -156,9 +179,27 @@ class ImageViewerActivity : Activity() {
         override fun onScaleEnd(detector: ScaleGestureDetector) {}
     }
 
-    private fun load() {
+    private fun loadAt(i: Int) {
+        if (i < 0 || i >= list.size) return
+        index = i
+        loadCurrent()
+    }
+
+    private fun loadCurrent() {
+        val f = current() ?: return
+        fitted = false
+        status.visibility = View.VISIBLE
+        status.text = "正在解码…"
+        titleText.text = if (list.size > 1) "${index + 1}/${list.size}  ${f.name}" else f.name
+        prevBtn.isEnabled = index > 0
+        nextBtn.isEnabled = index < list.size - 1
+
+        val old = bitmap
+        bitmap = null
+        imageView.setImageDrawable(null)
+        old?.recycle()
+
         Thread {
-            val f = File(path)
             val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(f.absolutePath, opts)
             if (opts.outWidth <= 0) {
@@ -180,6 +221,11 @@ class ImageViewerActivity : Activity() {
                 null
             }
             runOnUiThread {
+                // 避免快速切换时把旧图贴上来
+                if (current() != f) {
+                    bmp?.recycle()
+                    return@runOnUiThread
+                }
                 if (bmp == null) {
                     status.text = "内存不足，无法加载该图片"
                     return@runOnUiThread
@@ -217,6 +263,43 @@ class ImageViewerActivity : Activity() {
         imageView.imageMatrix = matrix
     }
 
+    private fun shareCurrent() {
+        val f = current() ?: return
+        val intent = Intent(Intent.ACTION_SEND)
+            .setType(AppPicker.mimeOf(f))
+            .putExtra(Intent.EXTRA_STREAM, LocalFilesProvider.uriFor(f))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            startActivity(Intent.createChooser(intent, "分享图片"))
+        } catch (e: Exception) {
+            Toast.makeText(this, "分享失败", Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun confirmDelete() {
+        val f = current() ?: return
+        AlertDialog.Builder(this)
+            .setTitle("删除")
+            .setMessage("删除「${f.name}」？此操作不可撤销。")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("删除") { _, _ ->
+                val ok = f.delete()
+                if (!ok) {
+                    Toast.makeText(this, "删除失败（可能没有写权限）", Toast.LENGTH_SHORT).show()
+                    return@setPositiveButton
+                }
+                Toast.makeText(this, "已删除 ${f.name}", Toast.LENGTH_SHORT).show()
+                list.removeAt(index)
+                if (list.isEmpty()) {
+                    finish()
+                } else {
+                    if (index >= list.size) index = list.size - 1
+                    loadCurrent()
+                }
+            }
+            .show()
+    }
+
     override fun onDestroy() {
         super.onDestroy()
         bitmap?.recycle()
@@ -224,9 +307,16 @@ class ImageViewerActivity : Activity() {
     }
 
     companion object {
-        fun intentFor(ctx: android.content.Context, f: File): Intent =
-            Intent(ctx, ImageViewerActivity::class.java)
-                .putExtra("path", f.absolutePath)
-                .putExtra("title", f.name)
+        fun intentFor(ctx: android.content.Context, f: File, playlist: List<File>?, index: Int): Intent {
+            val i = Intent(ctx, ImageViewerActivity::class.java)
+            if (!playlist.isNullOrEmpty()) {
+                i.putStringArrayListExtra("paths", ArrayList(playlist.map { it.absolutePath }))
+                i.putExtra("index", index.coerceIn(0, playlist.size - 1))
+            } else {
+                i.putExtra("path", f.absolutePath)
+            }
+            i.putExtra("title", f.name)
+            return i
+        }
     }
 }

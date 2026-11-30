@@ -240,24 +240,58 @@ class AppsActivity : Activity() {
     }
 
     private fun showActions(e: AppEntry) {
-        val items = arrayOf("分享安装包（APK）", "打开应用", "复制包名", "分享应用信息（文本）", "应用详情设置")
+        val actions = ArrayList<Pair<String, () -> Unit>>()
+        if (Link.connected()) {
+            actions.add("推送到已连接设备" to { pushApp(e) })
+        }
+        actions.add("分享安装包（APK）" to { shareApk(e) })
+        actions.add("打开应用" to { openApp(e) })
+        actions.add("复制包名" to {
+            val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+            cm.setPrimaryClip(ClipData.newPlainText("pkg", e.pkg))
+            toast("已复制 ${e.pkg}")
+        })
+        actions.add("分享应用信息（文本）" to { shareText(e) })
+        actions.add("应用详情设置" to { openAppInfo(e) })
+
         AlertDialog.Builder(this)
             .setTitle(e.label)
-            .setItems(items) { _, which ->
-                when (which) {
-                    0 -> shareApk(e)
-                    1 -> openApp(e)
-                    2 -> {
-                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
-                        cm.setPrimaryClip(ClipData.newPlainText("pkg", e.pkg))
-                        toast("已复制 ${e.pkg}")
-                    }
-                    3 -> shareText(e)
-                    4 -> openAppInfo(e)
-                }
+            .setItems(actions.map { it.first }.toTypedArray()) { _, which ->
+                actions[which].second.invoke()
             }
             .setNegativeButton("关闭", null)
             .show()
+    }
+
+    /** 把安装包推到已连接的那台手机 */
+    private fun pushApp(e: AppEntry) {
+        val src = File(e.apkPath)
+        if (!src.exists() || !src.canRead()) {
+            toast("读不到这个应用的安装包")
+            return
+        }
+        val dlg = android.app.ProgressDialog(this)
+        dlg.setMessage("正在导出并推送…")
+        dlg.setCancelable(false)
+        try {
+            dlg.show()
+        } catch (ex: Exception) {
+        }
+        Task.run({
+            val dir = File(cacheDir, "apks")
+            if (!dir.exists()) dir.mkdirs()
+            val safe = e.label.filter { it.isLetterOrDigit() || it == '-' || it == '_' || it == '.' }.ifEmpty { e.pkg } + ".apk"
+            val dst = Fs.unique(dir, safe)
+            src.inputStream().use { ins -> dst.outputStream().use { out -> ins.copyTo(out, 8192) } }
+            Link.push(dst)
+        }) { r ->
+            try {
+                dlg.dismiss()
+            } catch (ex: Exception) {
+            }
+            r.onSuccess { (ok, msg) -> toast(msg) }
+            r.onFailure { ex -> toast(ex.message ?: "推送失败") }
+        }
     }
 
     private fun shareApk(e: AppEntry) {

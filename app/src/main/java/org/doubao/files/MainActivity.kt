@@ -469,6 +469,7 @@ class MainActivity : Activity() {
                 startActivity(i)
             }
             addButton("已装应用") { startActivity(Intent(this, AppsActivity::class.java)) }
+            addButton("互联") { startActivity(Intent(this, LinkActivity::class.java)) }
             addButton("隐藏文件: " + if (showHidden) "显示" else "隐藏") {
                 showHidden = !showHidden
                 savePrefs()
@@ -671,7 +672,8 @@ class MainActivity : Activity() {
         } else if (rootMode) {
             stageAndOpen(item.file)
         } else {
-            openFile(item.file)
+            val (pl, idx) = mediaPlaylist(item.file)
+            openFile(item.file, pl, idx)
         }
     }
 
@@ -700,13 +702,13 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun openFile(f: File) {
+    private fun openFile(f: File, playlist: List<File>? = null, index: Int = 0) {
         val ext = Fs.ext(f.name)
 
         // 有记忆就直接用，记住的应用被卸载会在 remembered 里自动失效
         val saved = AppPicker.remembered(this, ext)
         if (saved != null) {
-            AppPicker.open(this, saved, f)
+            AppPicker.open(this, saved, f, playlist, index)
             return
         }
 
@@ -718,8 +720,23 @@ class MainActivity : Activity() {
 
         AppPicker.showChooser(this, f, handlers) { h, remember ->
             if (remember) AppPicker.remember(this, ext, h)
-            AppPicker.open(this, h, f)
+            AppPicker.open(this, h, f, playlist, index)
         }
+    }
+
+    /** 为媒体文件准备同类型播放列表，供内置播放器/看图做「上一个 / 下一个」 */
+    private fun mediaPlaylist(f: File): Pair<List<File>?, Int> {
+        val mk = mediaKind ?: when {
+            MediaIndex.match(MediaIndex.IMAGE, f.name) -> MediaIndex.IMAGE
+            MediaIndex.match(MediaIndex.VIDEO, f.name) -> MediaIndex.VIDEO
+            MediaIndex.match(MediaIndex.AUDIO, f.name) -> MediaIndex.AUDIO
+            else -> null
+        }
+        if (mk == null) return null to 0
+        val files = adapter.items.filter { !it.isDir && MediaIndex.match(mk, it.name) }.map { it.file }
+        if (files.size <= 1) return null to 0
+        val idx = files.indexOfFirst { Fs.canonical(it) == Fs.canonical(f) }
+        return files to (if (idx >= 0) idx else 0)
     }
 
     private fun shareFile(f: File) {
@@ -872,18 +889,52 @@ class MainActivity : Activity() {
     }
 
     private fun showMoreMenu() {
-        val items = arrayOf("压缩为 ZIP", "解压 ZIP", "分享", "属性")
+        val items = if (Link.connected()) {
+            arrayOf("推送到已连接设备", "压缩为 ZIP", "解压 ZIP", "分享", "属性")
+        } else {
+            arrayOf("压缩为 ZIP", "解压 ZIP", "分享", "属性")
+        }
         AlertDialog.Builder(this)
             .setTitle("更多操作")
             .setItems(items) { _, which ->
-                when (which) {
-                    0 -> compressSelected()
-                    1 -> extractSelected()
-                    2 -> selected.firstOrNull()?.let { shareFile(it) }
-                    3 -> showDetail()
+                if (Link.connected()) {
+                    when (which) {
+                        0 -> pushSelected()
+                        1 -> compressSelected()
+                        2 -> extractSelected()
+                        3 -> selected.firstOrNull()?.let { shareFile(it) }
+                        4 -> showDetail()
+                    }
+                } else {
+                    when (which) {
+                        0 -> compressSelected()
+                        1 -> extractSelected()
+                        2 -> selected.firstOrNull()?.let { shareFile(it) }
+                        3 -> showDetail()
+                    }
                 }
             }
             .show()
+    }
+
+    private fun pushSelected() {
+        val targets = selected.toList()
+        if (targets.isEmpty()) return
+        runTask("正在推送到已连接设备…") {
+            var ok = 0
+            var fail = 0
+            val errs = ArrayList<String>()
+            targets.forEach { f ->
+                val (success, msg) = Link.push(f)
+                if (success) ok++ else {
+                    fail++
+                    errs.add(msg)
+                }
+            }
+            "${if (fail == 0) "推送完成" else "部分失败"}：成功 $ok，失败 $fail" +
+                (if (errs.isNotEmpty()) "\n" + errs.first() else "")
+        }
+        exitSelection()
     }
 
     private fun compressSelected() {
