@@ -189,6 +189,14 @@ class PlayerActivity : Activity() {
 
         setContentView(root)
 
+        val padTopBase = Ui.dp(this, 12f)
+        val padBottomBase = Ui.dp(this, 18f)
+        Ui.onSystemBarInsets(root) { t, b ->
+            topBar.setPadding(Ui.dp(this, 8f), padTopBase + t, Ui.dp(this, 8f), Ui.dp(this, 8f))
+            bottom.setPadding(Ui.dp(this, 16f), Ui.dp(this, 10f),
+                Ui.dp(this, 16f), padBottomBase + b)
+        }
+
         video.setOnPreparedListener { mp: MediaPlayer ->
             prepared = true
             mp.isLooping = false

@@ -143,6 +143,15 @@ class ImageViewerActivity : Activity() {
 
         setContentView(root)
 
+        val padSide = Ui.dp(this, 8f)
+        val padTopBase = Ui.dp(this, 12f)
+        val padBottomBase = Ui.dp(this, 22f)
+        Ui.onSystemBarInsets(root) { t, b ->
+            top.setPadding(padSide, padTopBase + t, padSide, Ui.dp(this, 8f))
+            bottom.setPadding(Ui.dp(this, 16f), Ui.dp(this, 8f),
+                Ui.dp(this, 16f), padBottomBase + b)
+        }
+
         imageView.setOnTouchListener { _, ev ->
             scaleDetector.onTouchEvent(ev)
             gestureDetector.onTouchEvent(ev)

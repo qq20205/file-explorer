@@ -151,6 +151,11 @@ class LinkActivity : Activity() {
         root.addView(receivedBox)
 
         setContentView(scroll)
+        val baseTop = Ui.dp(this, 14f)
+        val baseBottom = Ui.dp(this, 24f)
+        Ui.onSystemBarInsets(scroll) { t, b ->
+            root.setPadding(Ui.dp(this, 14f), baseTop + t, Ui.dp(this, 14f), baseBottom + b)
+        }
 
         Link.onReceive = { f ->
             received.add(0, f)

@@ -131,6 +131,21 @@ class MainActivity : Activity() {
 
         setContentView(root)
 
+        // 状态栏区域用与顶栏相同的底色填充，避免出现一条色差
+        val statusFiller = View(this)
+        statusFiller.setBackgroundColor(Color.parseColor("#141821"))
+        statusFiller.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0
+        )
+        root.addView(statusFiller, 0)
+
+        Ui.onSystemBarInsets(root) { t, b ->
+            statusFiller.layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, t
+            )
+            root.setPadding(0, 0, 0, b)
+        }
+
         listView.setOnItemClickListener { _, _, position, _ ->
             val item = adapter.items[position]
             if (selectionMode) toggleSelect(item.file) else openItem(item)
@@ -143,6 +158,7 @@ class MainActivity : Activity() {
             } else {
                 toggleSelect(item.file)
             }
+            adapter.notifyDataSetChanged()
             updateChrome()
             true
         }

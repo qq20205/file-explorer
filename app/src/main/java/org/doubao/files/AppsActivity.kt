@@ -120,6 +120,9 @@ class AppsActivity : Activity() {
         root.addView(listView)
 
         setContentView(root)
+        Ui.onSystemBarInsets(root) { t, b ->
+            root.setPadding(0, t, 0, b)
+        }
 
         search.addTextChangedListener(object : TextWatcher {
             override fun afterTextChanged(s: Editable?) {

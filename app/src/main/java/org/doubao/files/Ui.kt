@@ -4,10 +4,12 @@ import android.content.Context
 import android.graphics.Color
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -26,6 +28,30 @@ object Ui {
     const val SURFACE = "#161A22"
     const val SURFACE2 = "#1F2530"
     const val LINE = "#232936"
+
+    /**
+     * Android 15（targetSdk 35）起强制 edge-to-edge，内容会顶到状态栏/导航栏下面，
+     * 这里把系统栏高度补到页面自己的 padding 上。
+     */
+    fun onSystemBarInsets(view: View, cb: (top: Int, bottom: Int) -> Unit) {
+        view.setOnApplyWindowInsetsListener { _, insets ->
+            val t: Int
+            val b: Int
+            if (Build.VERSION.SDK_INT >= 30) {
+                val bars = insets.getInsets(WindowInsets.Type.systemBars())
+                t = bars.top
+                b = bars.bottom
+            } else {
+                @Suppress("DEPRECATION")
+                t = insets.systemWindowInsetTop
+                @Suppress("DEPRECATION")
+                b = insets.systemWindowInsetBottom
+            }
+            cb(t, b)
+            insets
+        }
+        view.requestApplyInsets()
+    }
 
     fun dp(ctx: Context, v: Float): Int =
         TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v, ctx.resources.displayMetrics).toInt()
