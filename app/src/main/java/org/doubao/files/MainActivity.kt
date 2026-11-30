@@ -60,6 +60,7 @@ class MainActivity : Activity() {
     private var sortAsc = true
 
     private var lastGranted = false
+    private var rootGranted: Boolean? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -330,6 +331,35 @@ class MainActivity : Activity() {
 
     private fun updateStorage() {
         storageBox.removeAllViews()
+
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        head.gravity = Gravity.CENTER_VERTICAL
+        val title = Ui.label(this, "存储空间", 12f, Ui.TEXT, true)
+        title.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        head.addView(title)
+
+        val rootChip = Ui.label(
+            this,
+            when (rootGranted) {
+                true -> "root 已获取"
+                false -> "root 未获取"
+                null -> "root 未检测"
+            },
+            10.5f,
+            when (rootGranted) {
+                true -> Ui.OK
+                false -> Ui.WARN
+                null -> Ui.MUTED
+            },
+            false
+        )
+        rootChip.setPadding(Ui.dp(this, 8f), Ui.dp(this, 3f), Ui.dp(this, 8f), Ui.dp(this, 3f))
+        rootChip.background = Ui.rounded(Ui.CARD2, 7f, this)
+        rootChip.setOnClickListener { rootDialog() }
+        head.addView(rootChip)
+        storageBox.addView(head)
+
         addStorageRow("内部存储", Environment.getDataDirectory())
         addStorageRow("外置存储", Fs.EXTERNAL_ROOT)
     }
@@ -391,6 +421,8 @@ class MainActivity : Activity() {
             addButton("新建文件夹", true) { createFolder() }
             addButton("排序") { sortDialog() }
             addButton("搜索") { searchDialog() }
+            addButton(rootLabel()) { rootDialog() }
+            addButton("打开方式") { openWithSettings() }
             addButton("隐藏文件: " + if (showHidden) "显示" else "隐藏") {
                 showHidden = !showHidden
                 savePrefs()
@@ -539,15 +571,24 @@ class MainActivity : Activity() {
     }
 
     private fun openFile(f: File) {
-        val uri = LocalFilesProvider.uriFor(f)
-        val mime = Fs.mime(f.name)
-        val intent = Intent(Intent.ACTION_VIEW)
-            .setDataAndType(uri, mime)
-            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
-        try {
-            startActivity(intent)
-        } catch (e: Exception) {
-            toast("没有可以打开该文件类型的应用")
+        val ext = Fs.ext(f.name)
+
+        // 有记忆就直接用，记住的应用被卸载会在 remembered 里自动失效
+        val saved = AppPicker.remembered(this, ext)
+        if (saved != null) {
+            AppPicker.open(this, saved, AppPicker.baseIntent(this, f))
+            return
+        }
+
+        val handlers = AppPicker.handlers(this, f)
+        if (handlers.size <= 1) {
+            toast("没有应用能打开 .$ext 文件（可先安装对应软件，或在系统设置里允许应用可见性）")
+            return
+        }
+
+        AppPicker.showChooser(this, f, handlers) { h, remember ->
+            if (remember) AppPicker.remember(this, ext, h)
+            AppPicker.open(this, h, AppPicker.baseIntent(this, f))
         }
     }
 
@@ -757,6 +798,103 @@ class MainActivity : Activity() {
             refresh()
             updateChrome()
         }
+    }
+
+    private fun rootLabel(): String = when (rootGranted) {
+        true -> "Root: 已获取"
+        false -> "Root: 未获取"
+        null -> "Root 权限"
+    }
+
+    private fun rootDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Root 权限")
+            .setMessage(
+                "会执行 su -c id 向系统申请 root。\n\n" +
+                    "手机已 root（Magisk / KernelSU / SuperSU / APatch）时，系统会弹授权框，请在框里允许「文件管家」。\n" +
+                    "没 root 的机器装不出 root，检测会直接说明原因（没有 su 程序 / 被拒绝 / 超时）。\n\n" +
+                    "本 App 只做检测与报告，不会用 root 去改系统文件。"
+            )
+            .setNegativeButton("取消", null)
+            .setPositiveButton("申请") { _, _ -> doRoot() }
+            .show()
+    }
+
+    private fun doRoot() {
+        val dlg = ProgressDialog(this)
+        dlg.setMessage("正在申请 root…（如果弹出授权框请允许）")
+        dlg.setCancelable(false)
+        try {
+            dlg.show()
+        } catch (e: Exception) {
+        }
+
+        Task.run({ Root.request() }) { r ->
+            try {
+                dlg.dismiss()
+            } catch (e: Exception) {
+            }
+            r.onSuccess { res ->
+                rootGranted = res.granted
+                val body = buildString {
+                    append(res.message)
+                    append("\n\nsu：").append(res.brand)
+                    if (res.raw.isNotBlank()) {
+                        append("\n\n命令输出：\n").append(res.raw.take(400))
+                    }
+                }
+                AlertDialog.Builder(this)
+                    .setTitle(if (res.granted) "✅ 已获得 root" else "❌ 未获得 root")
+                    .setMessage(body)
+                    .setNegativeButton("关闭", null)
+                    .setPositiveButton("再试一次") { _, _ -> doRoot() }
+                    .show()
+                updateChrome()
+            }
+            r.onFailure { e ->
+                rootGranted = false
+                AlertDialog.Builder(this)
+                    .setTitle("申请失败")
+                    .setMessage(e.message ?: "未知错误")
+                    .setPositiveButton("知道了", null)
+                    .show()
+                updateChrome()
+            }
+        }
+    }
+
+    private fun openWithSettings() {
+        val map = AppPicker.rememberedExts(this)
+        if (map.isEmpty()) {
+            AlertDialog.Builder(this)
+                .setTitle("打开方式记忆")
+                .setMessage(
+                    "还没有记住任何打开方式。\n\n" +
+                        "点开任意文件时会先弹窗让你挑应用；弹窗底部勾上「记住」，以后该类型的文件就直接用它打开。"
+                )
+                .setPositiveButton("知道了", null)
+                .show()
+            return
+        }
+        val exts = map.keys.sorted()
+        val items = exts.map { ext ->
+            val v = map[ext] ?: ""
+            ".$ext  →  " + v.substringBefore("/")
+        }.toTypedArray()
+
+        AlertDialog.Builder(this)
+            .setTitle("打开方式记忆（点一项可清除）")
+            .setItems(items) { _, which ->
+                val ext = exts[which]
+                AppPicker.forget(this, ext)
+                toast("已清除 .$ext 的打开方式记忆")
+            }
+            .setNeutralButton("全部清除") { _, _ ->
+                AppPicker.forgetAll(this)
+                toast("已清空全部打开方式记忆")
+            }
+            .setNegativeButton("关闭", null)
+            .show()
     }
 
     // ---------------- 工具 ----------------

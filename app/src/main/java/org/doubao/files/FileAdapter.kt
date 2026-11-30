@@ -8,6 +8,8 @@ import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
+import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 
@@ -39,11 +41,19 @@ class FileAdapter(
     }
 
     private class Holder(
-        val icon: TextView,
+        val iconBox: FrameLayout,
+        val iconImg: ImageView,
+        val iconText: TextView,
         val name: TextView,
         val info: TextView,
         val arrow: TextView
     )
+
+    private fun isApk(item: FileItem): Boolean {
+        if (item.isDir) return false
+        val e = Fs.ext(item.name)
+        return e == "apk" || e == "apks" || e == "xapk"
+    }
 
     private fun buildRow(): LinearLayout {
         val row = LinearLayout(ctx)
@@ -55,12 +65,28 @@ class FileAdapter(
             Ui.dp(ctx, 58f)
         )
 
-        val icon = TextView(ctx)
-        icon.gravity = Gravity.CENTER
-        icon.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
-        icon.background = Ui.rounded(Ui.CARD2, 10f, ctx)
-        icon.layoutParams = LinearLayout.LayoutParams(Ui.dp(ctx, 38f), Ui.dp(ctx, 38f))
-        row.addView(icon)
+        val iconBox = FrameLayout(ctx)
+        iconBox.background = Ui.rounded(Ui.CARD2, 10f, ctx)
+        iconBox.layoutParams = LinearLayout.LayoutParams(Ui.dp(ctx, 38f), Ui.dp(ctx, 38f))
+
+        val iconText = TextView(ctx)
+        iconText.gravity = Gravity.CENTER
+        iconText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+        iconBox.addView(iconText, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+
+        val iconImg = ImageView(ctx)
+        iconImg.scaleType = ImageView.ScaleType.FIT_CENTER
+        iconImg.visibility = View.INVISIBLE
+        val imgPad = Ui.dp(ctx, 3f)
+        val imgLp = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        imgLp.setMargins(imgPad, imgPad, imgPad, imgPad)
+        iconBox.addView(iconImg, imgLp)
+
+        row.addView(iconBox)
 
         val textBox = LinearLayout(ctx)
         textBox.orientation = LinearLayout.VERTICAL
@@ -78,6 +104,7 @@ class FileAdapter(
         info.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
         info.setTextColor(Color.parseColor(Ui.MUTED))
         info.maxLines = 1
+        info.ellipsize = TextUtils.TruncateAt.END
 
         textBox.addView(name)
         textBox.addView(info)
@@ -89,28 +116,70 @@ class FileAdapter(
         arrow.setTextColor(Color.parseColor(Ui.MUTED))
         row.addView(arrow)
 
-        row.tag = Holder(icon, name, info, arrow)
+        row.tag = Holder(iconBox, iconImg, iconText, name, info, arrow)
         return row
     }
 
     private fun bind(row: LinearLayout, item: FileItem) {
         val h = row.tag as Holder
 
-        val (emoji, color) = Fs.icon(item.name, item.isDir)
-        h.icon.text = emoji
-        h.icon.background = Ui.rounded(color, 10f, ctx)
+        // 复用行必须先把上一条的图标状态清掉
+        h.iconText.visibility = View.VISIBLE
+        h.iconImg.visibility = View.INVISIBLE
+        h.iconImg.setImageDrawable(null)
+        h.iconImg.tag = null
 
-        h.name.text = item.name
-
-        val sizeText = when {
-            item.isDir -> "${item.childCount} 项"
-            else -> Fs.humanSize(item.size)
+        if (isApk(item)) {
+            bindApk(h, item)
+        } else {
+            val (emoji, color) = Fs.icon(item.name, item.isDir)
+            h.iconText.text = emoji
+            h.iconBox.background = Ui.rounded(color, 10f, ctx)
+            h.name.text = item.name
+            h.info.text = baseInfo(item)
         }
-        h.info.text = sizeText + "  ·  " + Fs.date(item.lastModified)
 
         h.arrow.visibility = if (item.isDir) View.VISIBLE else View.INVISIBLE
 
         val sel = isSelected(item)
         row.setBackgroundColor(Color.parseColor(if (sel) Ui.ROW_SEL else Ui.BG))
+    }
+
+    private fun baseInfo(item: FileItem): String {
+        val sizeText = if (item.isDir) "${item.childCount} 项" else Fs.humanSize(item.size)
+        return sizeText + "  ·  " + Fs.date(item.lastModified)
+    }
+
+    private fun bindApk(h: Holder, item: FileItem) {
+        val path = item.file.absolutePath
+        h.iconBox.background = Ui.rounded("#333B49", 10f, ctx)
+        h.iconText.text = "📱"
+        h.name.text = item.name
+        h.info.text = baseInfo(item)
+        h.iconImg.tag = path
+
+        val cached = ApkIcons.cached(item.file)
+        if (cached != null) {
+            applyApk(h, item, cached)
+            return
+        }
+
+        // 未解析过：先占位，解析完仅当该行仍绑定同一文件才回填（防止滚动复用错位）
+        ApkIcons.load(ctx, item.file) { entry ->
+            if (h.iconImg.tag == path) applyApk(h, item, entry)
+        }
+    }
+
+    private fun applyApk(h: Holder, item: FileItem, entry: ApkIcons.Entry) {
+        val icon = entry.icon
+        if (icon != null) {
+            h.iconImg.setImageDrawable(icon)
+            h.iconImg.visibility = View.VISIBLE
+            h.iconText.visibility = View.GONE
+            h.iconBox.background = null
+        }
+        h.name.text = item.name
+        val label = entry.label
+        h.info.text = if (label != null) "$label  ·  ${baseInfo(item)}" else baseInfo(item)
     }
 }
