@@ -67,22 +67,20 @@ object Fs {
         }
     }
 
-    fun list(dir: File, showHidden: Boolean, sortKey: Int, asc: Boolean): List<FileItem> {
-        val files = dir.listFiles() ?: return emptyList()
-        val items = files
-            .filter { showHidden || !it.name.startsWith(".") }
-            .map { f ->
-                val isDir = f.isDirectory
-                FileItem(
-                    name = f.name,
-                    file = f,
-                    isDir = isDir,
-                    size = if (isDir) 0L else f.length(),
-                    lastModified = f.lastModified(),
-                    childCount = if (isDir) (f.list()?.size ?: 0) else 0
-                )
-            }
+    fun item(f: File): FileItem {
+        val isDir = f.isDirectory
+        return FileItem(
+            name = f.name,
+            file = f,
+            isDir = isDir,
+            size = if (isDir) 0L else f.length(),
+            lastModified = f.lastModified(),
+            childCount = if (isDir) (f.list()?.size ?: 0) else 0
+        )
+    }
 
+    /** 统一排序器：目录列表、搜索结果、按扩展名筛选都用它，保证「排序」在哪都生效 */
+    fun sorter(sortKey: Int, asc: Boolean): Comparator<FileItem> {
         val cmp = Comparator<FileItem> { a, b ->
             val r = when (sortKey) {
                 SortKey.SIZE -> a.size.compareTo(b.size)
@@ -92,14 +90,55 @@ object Fs {
                     val eb = if (b.isDir) "" else ext(b.name)
                     ea.compareTo(eb)
                 }
+                SortKey.NAME -> a.name.compareTo(b.name, ignoreCase = true)
                 else -> a.name.compareTo(b.name, ignoreCase = true)
             }
             if (r != 0) r else a.name.compareTo(b.name, ignoreCase = true)
         }
+        return if (asc) cmp else cmp.reversed()
+    }
 
-        val sorted = items.sortedWith(if (asc) cmp else cmp.reversed())
-        // 目录始终排在文件前面，组内保持所选排序
+    fun applySort(items: List<FileItem>, sortKey: Int, asc: Boolean): List<FileItem> {
+        val sorted = items.sortedWith(sorter(sortKey, asc))
+        // 目录始终排前面，组内保持所选排序
         return sorted.filter { it.isDir } + sorted.filter { !it.isDir }
+    }
+
+    fun list(dir: File, showHidden: Boolean, sortKey: Int, asc: Boolean): List<FileItem> {
+        val files = dir.listFiles() ?: return emptyList()
+        val items = files
+            .filter { showHidden || !it.name.startsWith(".") }
+            .map { item(it) }
+        return applySort(items, sortKey, asc)
+    }
+
+    /**
+     * 按扩展名全盘查找（「安装包」「压缩包」分类用）。
+     * 精确比对扩展名，不会把 xxx.apk.bak 当作安装包。
+     */
+    fun findByExt(
+        root: File,
+        exts: List<String>,
+        limit: Int,
+        isCancelled: () -> Boolean = { false }
+    ): List<File> {
+        val out = ArrayList<File>()
+        val wanted = exts.map { it.lowercase(Locale.US) }.toSet()
+        val stack = ArrayDeque<File>()
+        stack.add(root)
+        while (stack.isNotEmpty() && out.size < limit) {
+            if (isCancelled()) break
+            val d = stack.removeFirst()
+            val children = d.listFiles() ?: continue
+            for (c in children) {
+                if (!c.isDirectory && ext(c.name) in wanted) {
+                    out.add(c)
+                    if (out.size >= limit) break
+                }
+                if (c.isDirectory && !c.name.startsWith(".")) stack.add(c)
+            }
+        }
+        return out
     }
 
     fun sizeOf(f: File, isCancelled: () -> Boolean = { false }): Long {

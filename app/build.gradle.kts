@@ -11,15 +11,28 @@ android {
         applicationId = "org.doubao.files"
         minSdk = 24
         targetSdk = 35
-        versionCode = 2
-        versionName = "1.1"
+        versionCode = 3
+        versionName = "1.2"
+    }
+
+    // 固定签名：debug 也用这把 key，否则每次 CI 生成新的调试 key，
+    // 装到手机上就会「签名冲突，无法覆盖安装」。
+    signingConfigs {
+        create("fixed") {
+            storeFile = file("../keystore/fileexplorer.jks")
+            storePassword = "doubao-file-explorer-2026"
+            keyAlias = "fileexplorer"
+            keyPassword = "doubao-file-explorer-2026"
+        }
     }
 
     buildTypes {
         debug {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("fixed")
         }
         release {
+            signingConfig = signingConfigs.getByName("fixed")
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(

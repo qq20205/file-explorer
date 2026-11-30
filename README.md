@@ -3,7 +3,7 @@
 一个类 ES 文件浏览器的本地文件管理器：存储概览、目录浏览、多选批量操作、压缩解压、搜索、打开/分享/安装。
 纯 Kotlin + 原生 View，**零第三方依赖**（连 FileProvider 都用自研 ContentProvider 替代），GitHub Actions 一键出包。
 
-当前版本：**v1.1**
+当前版本：**v1.2**
 
 ## 功能
 
@@ -45,6 +45,15 @@
 - **列表虚拟化**：`ListView` + `BaseAdapter` + `convertView` 复用，行内 View 用 Holder 缓存，滚动不 inflate。
 - **目录枚举在后台**：`Task` 线程池执行 `listFiles` / 搜索 / 复制 / 压缩，主线程只更新 UI；大批量操作有 `ProgressDialog`。
 - **操作安全**：复制时校验「源目录是否为目标的祖先」，避免把目录复制进自己内部导致无限递归；解压逐条校验规范化路径。
+
+## 固定签名
+
+`keystore/fileexplorer.jks`（PKCS12，别名 `fileexplorer`）是固定签名，debug 和 release 都用它，所以后续版本可以直接覆盖安装，不会再出现「签名冲突」。
+
+- 证书 SHA-256：`7E:7E:15:0C:AD:A8:FD:8B:7C:61:C7:79:AA:B6:7E:65:0D:07:21:EA:9B:FC:6B:41:13:6E:3B:8A:5C:1B:5A:43`
+- 仓库是 public，所以这个 keystore 与其口令是公开的；自己用可以，别拿去上架。
+
+> v1.2 是第一版用这把 key 签的，之前 v1.0/v1.1 是 CI 每次新建的随机调试 key，安装时会提示「签名冲突」，需要先卸载旧版再装 v1.2；之后就不会了。
 
 ## 构建
 

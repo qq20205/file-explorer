@@ -33,6 +33,9 @@
             <action android:name="android.intent.action.SEND" />
             <data android:mimeType="*/*" />
         </intent>
+        <!-- Shizuku：仅用于检测它是否存在，从而区分「没有 root」和「只有 shell 权限」 -->
+        <package android:name="moe.shizuku.privileged.api" />
+        <package android:name="moe.shizuku.manager" />
     </queries>
 
 

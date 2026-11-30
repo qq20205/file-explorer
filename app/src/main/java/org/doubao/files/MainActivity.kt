@@ -36,6 +36,7 @@ class MainActivity : Activity() {
 
     private var currentDir: File = Fs.EXTERNAL_ROOT
     private var searchKey: String? = null
+    private var filterExt: String? = null
 
     private lateinit var titleText: TextView
     private lateinit var crumbBox: LinearLayout
@@ -242,8 +243,8 @@ class MainActivity : Activity() {
             Tab("音频") { openFirstExisting("Music", "Notifications") },
             Tab("文档") { openFirstExisting("Documents", "Download") },
             Tab("下载") { openFirstExisting("Download", "Downloads") },
-            Tab("安装包") { searchFor(".apk") },
-            Tab("压缩包") { searchFor(".zip") },
+            Tab("安装包") { filterByExt("apk") },
+            Tab("压缩包") { filterByExt("zip") },
             Tab("应用目录") { openDir(appPrivateDir()) }
         )
 
@@ -270,6 +271,7 @@ class MainActivity : Activity() {
     private fun updateTitle() {
         titleText.text = when {
             selectionMode -> "已选择 ${selected.size} 项"
+            filterExt != null -> filterLabel() + " · 共 ${adapter.items.size} 项"
             searchKey != null -> "搜索：${searchKey}"
             else -> "文件管家"
         }
@@ -461,6 +463,7 @@ class MainActivity : Activity() {
         }
         currentDir = dir
         searchKey = null
+        filterExt = null
         exitSelection()
         refresh()
         updateChrome()
@@ -468,6 +471,11 @@ class MainActivity : Activity() {
     }
 
     private fun goUp() {
+        if (filterExt != null) {
+            filterExt = null
+            openDir(Fs.EXTERNAL_ROOT)
+            return
+        }
         if (searchKey != null) {
             searchKey = null
             refresh()
@@ -486,7 +494,7 @@ class MainActivity : Activity() {
     }
 
     override fun onBackPressed() {
-        if (searchKey != null || selectionMode ||
+        if (filterExt != null || searchKey != null || selectionMode ||
             (Fs.isInside(Fs.EXTERNAL_ROOT, currentDir) &&
                 Fs.canonical(currentDir) != Fs.canonical(Fs.EXTERNAL_ROOT))
         ) {
@@ -500,28 +508,33 @@ class MainActivity : Activity() {
         updateBanner()
         val dir = currentDir
         val key = searchKey
+        val fext = filterExt
         val hidden = showHidden
         val sKey = sortKey
         val asc = sortAsc
 
         Task.run({
-            if (key != null) {
-                Fs.search(dir, key, 300).map { f ->
-                    FileItem(
-                        f.name, f, f.isDirectory,
-                        if (f.isDirectory) 0L else f.length(),
-                        f.lastModified(),
-                        if (f.isDirectory) (f.list()?.size ?: 0) else 0
-                    )
-                }
-            } else {
-                Fs.list(dir, hidden, sKey, asc)
+            when {
+                fext != null -> Fs.applySort(
+                    Fs.findByExt(dir, listOf(fext), 800).map { Fs.item(it) },
+                    sKey, asc
+                )
+                key != null -> Fs.applySort(
+                    Fs.search(dir, key, 400).map { Fs.item(it) },
+                    sKey, asc
+                )
+                else -> Fs.list(dir, hidden, sKey, asc)
             }
         }) { result ->
             result.onSuccess { items ->
                 adapter.items = items
                 emptyText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
-                emptyText.text = if (key != null) "没有找到匹配项" else "空文件夹"
+                emptyText.text = when {
+                    fext != null -> "没有找到 ." + fext + " 文件"
+                    key != null -> "没有找到匹配项"
+                    else -> "空文件夹"
+                }
+                updateTitle()
             }
             result.onFailure { e ->
                 adapter.items = emptyList()
@@ -811,6 +824,7 @@ class MainActivity : Activity() {
             .setTitle("Root 权限")
             .setMessage(
                 "会执行 su -c id 向系统申请 root。\n\n" +
+                    "注意：Shizuku 给的是 shell 权限，不是 root，用它申请不到 root（检测会告诉你原因）。\n\n" +
                     "手机已 root（Magisk / KernelSU / SuperSU / APatch）时，系统会弹授权框，请在框里允许「文件管家」。\n" +
                     "没 root 的机器装不出 root，检测会直接说明原因（没有 su 程序 / 被拒绝 / 超时）。\n\n" +
                     "本 App 只做检测与报告，不会用 root 去改系统文件。"
@@ -829,7 +843,7 @@ class MainActivity : Activity() {
         } catch (e: Exception) {
         }
 
-        Task.run({ Root.request() }) { r ->
+        Task.run({ Root.request(this.applicationContext) }) { r ->
             try {
                 dlg.dismiss()
             } catch (e: Exception) {
@@ -1015,9 +1029,17 @@ class MainActivity : Activity() {
         openDir(Fs.EXTERNAL_ROOT)
     }
 
-    private fun searchFor(suffix: String) {
+    private fun filterLabel(): String = when (filterExt) {
+        "apk" -> "安装包"
+        "zip" -> "压缩包"
+        else -> "筛选 ." + filterExt
+    }
+
+    /** 按扩展名筛选整个外部存储，结果同样走排序 */
+    private fun filterByExt(ext: String) {
         currentDir = Fs.EXTERNAL_ROOT
-        searchKey = suffix
+        searchKey = null
+        filterExt = ext
         exitSelection()
         refresh()
         updateChrome()
