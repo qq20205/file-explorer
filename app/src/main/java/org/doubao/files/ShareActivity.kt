@@ -124,7 +124,7 @@ class ShareActivity : Activity() {
             12f
         )
         help.setPadding(0, Ui.dp(this, 14f), 0, 0)
-        help.lineSpacingExtra = Ui.dp(this, 4f)
+        help.setLineSpacing(0f, 1.25f)
         root.addView(help)
 
         hintText = Ui.label(this, "", 11f, Ui.WARN, false)
