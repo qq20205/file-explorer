@@ -13,7 +13,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
+import android.widget.TextView
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.SeekBar
@@ -34,9 +34,9 @@ class PlayerActivity : Activity() {
     private lateinit var seek: SeekBar
     private lateinit var timeText: TextView
     private lateinit var titleText: TextView
-    private lateinit var playBtn: Button
-    private lateinit var prevBtn: Button
-    private lateinit var nextBtn: Button
+    private lateinit var playBtn: TextView
+    private lateinit var prevBtn: TextView
+    private lateinit var nextBtn: TextView
 
     private val handler = Handler(Looper.getMainLooper())
     private var prepared = false

@@ -14,7 +14,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
+import android.widget.TextView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -30,7 +30,7 @@ class ShareActivity : Activity() {
     private lateinit var statusText: TextView
     private lateinit var addrBox: LinearLayout
     private lateinit var dirText: TextView
-    private lateinit var startBtn: Button
+    private lateinit var startBtn: TextView
     private lateinit var modeText: TextView
     private lateinit var hintText: TextView
 

@@ -16,7 +16,7 @@ import android.view.MotionEvent
 import android.view.ScaleGestureDetector
 import android.view.View
 import android.view.ViewGroup
-import android.widget.Button
+import android.widget.TextView
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -32,8 +32,8 @@ class ImageViewerActivity : Activity() {
     private lateinit var imageView: ImageView
     private lateinit var status: TextView
     private lateinit var titleText: TextView
-    private lateinit var prevBtn: Button
-    private lateinit var nextBtn: Button
+    private lateinit var prevBtn: TextView
+    private lateinit var nextBtn: TextView
 
     private val matrix = Matrix()
     private var baseMatrix = Matrix()
