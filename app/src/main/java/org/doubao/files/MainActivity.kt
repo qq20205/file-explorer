@@ -38,6 +38,7 @@ class MainActivity : Activity() {
     private var searchKey: String? = null
     private var filterExt: String? = null
     private var rootMode = false
+    private var mediaKind: String? = null
 
     private lateinit var titleText: TextView
     private lateinit var crumbBox: LinearLayout
@@ -245,14 +246,17 @@ class MainActivity : Activity() {
 
         val tabs = ArrayList<Pair<String, () -> Unit>>()
         tabs.add("内部存储" to { openDir(Fs.EXTERNAL_ROOT) })
-        tabs.add("图片" to { openFirstExisting("Pictures", "DCIM") })
-        tabs.add("视频" to { openFirstExisting("Movies", "DCIM") })
-        tabs.add("音频" to { openFirstExisting("Music", "Notifications") })
+        tabs.add("图片" to { openMedia(MediaIndex.IMAGE) })
+        tabs.add("视频" to { openMedia(MediaIndex.VIDEO) })
+        tabs.add("音频" to { openMedia(MediaIndex.AUDIO) })
         tabs.add("文档" to { openFirstExisting("Documents", "Download") })
         tabs.add("下载" to { openFirstExisting("Download", "Downloads") })
         tabs.add("安装包" to { filterByExt("apk") })
         tabs.add("压缩包" to { filterByExt("zip") })
         tabs.add("应用目录" to { openDir(appPrivateDir()) })
+        tabs.add("已装应用" to {
+            startActivity(Intent(this, AppsActivity::class.java))
+        })
 
         // root 拿到之后才出现：真正能进 /data 这类普通 App 拿不到的目录
         if (rootGranted == true) {
@@ -295,6 +299,9 @@ class MainActivity : Activity() {
             selectionMode -> "已选择 ${selected.size} 项"
             filterExt != null -> filterLabel() + " · 共 ${adapter.items.size} 项"
             searchKey != null -> "搜索：${searchKey}"
+            mediaKind != null -> MediaIndex.label(mediaKind!!) +
+                " · 共 ${adapter.items.size} 项 · " +
+                Fs.humanSize(adapter.items.sumOf { it.size })
             rootMode -> currentDir.absolutePath
             else -> "文件管家"
         }
@@ -456,6 +463,12 @@ class MainActivity : Activity() {
             addButton("搜索") { searchDialog() }
             addButton(rootLabel()) { rootDialog() }
             addButton("打开方式") { openWithSettings() }
+            addButton("快传") {
+                val i = Intent(this, ShareActivity::class.java)
+                    .putExtra("path", currentDir.absolutePath)
+                startActivity(i)
+            }
+            addButton("已装应用") { startActivity(Intent(this, AppsActivity::class.java)) }
             addButton("隐藏文件: " + if (showHidden) "显示" else "隐藏") {
                 showHidden = !showHidden
                 savePrefs()
@@ -506,6 +519,7 @@ class MainActivity : Activity() {
         currentDir = dir
         searchKey = null
         filterExt = null
+        mediaKind = null
         exitSelection()
         refresh()
         updateChrome()
@@ -513,6 +527,11 @@ class MainActivity : Activity() {
     }
 
     private fun goUp() {
+        if (mediaKind != null) {
+            mediaKind = null
+            openDir(Fs.EXTERNAL_ROOT)
+            return
+        }
         if (filterExt != null) {
             filterExt = null
             openDir(Fs.EXTERNAL_ROOT)
@@ -545,7 +564,7 @@ class MainActivity : Activity() {
     }
 
     override fun onBackPressed() {
-        if (rootMode || filterExt != null || searchKey != null || selectionMode ||
+        if (mediaKind != null || rootMode || filterExt != null || searchKey != null || selectionMode ||
             (Fs.isInside(Fs.EXTERNAL_ROOT, currentDir) &&
                 Fs.canonical(currentDir) != Fs.canonical(Fs.EXTERNAL_ROOT))
         ) {
@@ -565,9 +584,16 @@ class MainActivity : Activity() {
         val asc = sortAsc
 
         val inRoot = rootMode
+        val mk = mediaKind
+        val appCtx = applicationContext
 
         Task.run({
             when {
+                mk != null -> {
+                    val items = MediaIndex.load(appCtx, mk, 2000)
+                    // 全盘扫描较慢，扫完再排序
+                    Fs.applySort(items, sKey, asc)
+                }
                 inRoot && key != null -> {
                     val r = RootShell.search(dir.absolutePath, key, 300)
                         ?: throw IllegalStateException("root 不可用：请先点「Root 权限」申请授权")
@@ -593,6 +619,7 @@ class MainActivity : Activity() {
                 adapter.items = items
                 emptyText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
                 emptyText.text = when {
+                    mk != null -> "没有索引到" + MediaIndex.label(mk) + "：确认已授予媒体读取权限"
                     fext != null -> "没有找到 ." + fext + " 文件"
                     key != null -> "没有找到匹配项"
                     else -> "空文件夹"
@@ -1172,8 +1199,22 @@ class MainActivity : Activity() {
     }
 
     /** 按扩展名筛选整个外部存储，结果同样走排序 */
+    /** 媒体分类：走 MediaStore 索引（全盘所有图片/视频/音频，不只是 Pictures/Movies/Music） */
+    private fun openMedia(kind: String) {
+        rootMode = false
+        mediaKind = kind
+        currentDir = Fs.EXTERNAL_ROOT
+        searchKey = null
+        filterExt = null
+        exitSelection()
+        refresh()
+        updateChrome()
+        listView.setSelection(0)
+    }
+
     private fun filterByExt(ext: String) {
         rootMode = false
+        mediaKind = null
         currentDir = Fs.EXTERNAL_ROOT
         searchKey = null
         filterExt = ext

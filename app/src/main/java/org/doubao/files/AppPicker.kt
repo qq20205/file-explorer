@@ -37,6 +37,11 @@ object AppPicker {
     /** 内置播放器的特殊包名 */
     const val BUILTIN = ":builtin"
 
+    /** 内置图片查看器的特殊包名 */
+    const val VIEWER = ":viewer"
+
+    fun isImage(name: String): Boolean = Fs.mime(name).startsWith("image/")
+
     fun isMedia(name: String): Boolean {
         val m = Fs.mime(name)
         return m.startsWith("audio/") || m.startsWith("video/")
@@ -55,8 +60,9 @@ object AppPicker {
     /** 系统默认项 + 所有能处理的应用 */
     fun handlers(ctx: Context, f: File): List<Handler> {
         val out = ArrayList<Handler>()
-        // 音视频第一项给「本 App 自带播放器」
+        // 音视频第一项给「本 App 自带播放器」，图片第一项给内置查看器
         if (isMedia(f.name)) out.add(Handler("文件管家内置播放器", BUILTIN, null, null))
+        else if (isImage(f.name)) out.add(Handler("文件管家内置看图", VIEWER, null, null))
         out.add(Handler("交给系统默认处理", null))
 
         val pm = ctx.packageManager
@@ -101,6 +107,12 @@ object AppPicker {
             )
             return
         }
+        if (h.pkg == VIEWER) {
+            ctx.startActivity(
+                ImageViewerActivity.intentFor(ctx, f).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            return
+        }
         val base = baseIntent(ctx, f)
         val intent = Intent(base)
         if (h.pkg != null) {
@@ -130,8 +142,8 @@ object AppPicker {
 
     fun remember(ctx: Context, ext: String, h: Handler) {
         if (ext.isEmpty() || h.pkg == null) return
-        if (h.pkg == BUILTIN) {
-            // 内置播放器本身就是本 App，记不记都只会打开它，不写记忆
+        if (h.pkg == BUILTIN || h.pkg == VIEWER) {
+            // 内置播放器/看图本身就是本 App，不写记忆
             return
         }
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
@@ -157,6 +169,7 @@ object AppPicker {
         if (ext.isEmpty()) return null
         val v = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(ext, null) ?: return null
         if (v == BUILTIN) return Handler("文件管家内置播放器", BUILTIN, null, null)
+        if (v == VIEWER) return Handler("文件管家内置看图", VIEWER, null, null)
         val parts = v.split("/")
         if (parts.size != 2) return null
         val pkg = parts[0]
@@ -241,6 +254,7 @@ object AppPicker {
             sub.text = when {
                 h.pkg == null -> "让 Android 自己决定，本 App 不做记忆"
                 h.pkg == BUILTIN -> "本 App 自带播放器，不跳出应用"
+                h.pkg == VIEWER -> "本 App 自带看图，不跳出应用"
                 else -> h.pkg ?: ""
             }
             sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
