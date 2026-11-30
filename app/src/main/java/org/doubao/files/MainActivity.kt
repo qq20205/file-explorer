@@ -1,0 +1,914 @@
+package org.doubao.files
+
+import android.Manifest
+import android.app.Activity
+import android.app.AlertDialog
+import android.app.ProgressDialog
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Build
+import android.os.Bundle
+import android.os.Environment
+import android.os.StatFs
+import android.provider.Settings
+import android.text.InputType
+import android.text.TextUtils
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
+import android.widget.EditText
+import android.widget.FrameLayout
+import android.widget.HorizontalScrollView
+import android.widget.LinearLayout
+import android.widget.ListView
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import java.io.File
+import java.util.Locale
+
+class MainActivity : Activity() {
+
+    private var currentDir: File = Fs.EXTERNAL_ROOT
+    private var searchKey: String? = null
+
+    private lateinit var titleText: TextView
+    private lateinit var crumbBox: LinearLayout
+    private lateinit var crumbScroll: HorizontalScrollView
+    private lateinit var banner: LinearLayout
+    private lateinit var bannerText: TextView
+    private lateinit var storageBox: LinearLayout
+    private lateinit var listView: ListView
+    private lateinit var emptyText: TextView
+    private lateinit var toolbar: HorizontalScrollView
+
+    private lateinit var adapter: FileAdapter
+
+    private val selected = LinkedHashSet<File>()
+    private var selectionMode = false
+
+    private var clipboardMode = CLIP_NONE
+    private val clipboard = ArrayList<File>()
+
+    private var showHidden = false
+    private var sortKey = SortKey.NAME
+    private var sortAsc = true
+
+    private var lastGranted = false
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        try {
+            window.statusBarColor = Color.parseColor("#141821")
+            window.navigationBarColor = Color.parseColor(Ui.BG)
+        } catch (e: Exception) {
+        }
+
+        loadPrefs()
+
+        val root = LinearLayout(this)
+        root.orientation = LinearLayout.VERTICAL
+        root.setBackgroundColor(Color.parseColor(Ui.BG))
+
+        root.addView(buildTopBar())
+        root.addView(buildBanner())
+        root.addView(buildStorageCard())
+        root.addView(buildTabs())
+
+        val content = FrameLayout(this)
+        content.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f
+        )
+
+        adapter = FileAdapter(this) { item -> selected.contains(item.file) }
+
+        listView = ListView(this)
+        listView.divider = null
+        listView.dividerHeight = 0
+        listView.adapter = adapter
+        listView.setBackgroundColor(Color.parseColor(Ui.BG))
+        content.addView(listView, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT
+        ))
+
+        emptyText = Ui.muted(this, "", 13f)
+        emptyText.gravity = Gravity.CENTER
+        emptyText.visibility = View.GONE
+        content.addView(emptyText, FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.CENTER
+        ))
+
+        root.addView(content)
+
+        toolbar = HorizontalScrollView(this)
+        toolbar.setBackgroundColor(Color.parseColor("#141821"))
+        toolbar.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        root.addView(toolbar)
+
+        setContentView(root)
+
+        listView.setOnItemClickListener { _, _, position, _ ->
+            val item = adapter.items[position]
+            if (selectionMode) toggleSelect(item.file) else openItem(item)
+        }
+        listView.setOnItemLongClickListener { _, _, position, _ ->
+            val item = adapter.items[position]
+            if (!selectionMode) {
+                selectionMode = true
+                selected.add(item.file)
+            } else {
+                toggleSelect(item.file)
+            }
+            updateChrome()
+            true
+        }
+
+        lastGranted = hasStorage()
+        openDir(Fs.EXTERNAL_ROOT)
+    }
+
+    // ---------------- 顶部 ----------------
+
+    private fun buildTopBar(): LinearLayout {
+        val bar = LinearLayout(this)
+        bar.orientation = LinearLayout.VERTICAL
+        bar.setPadding(Ui.dp(this, 12f), Ui.dp(this, 14f), Ui.dp(this, 12f), Ui.dp(this, 8f))
+        bar.background = Ui.rounded("#141821", 0f, this)
+
+        val row1 = LinearLayout(this)
+        row1.orientation = LinearLayout.HORIZONTAL
+        row1.gravity = Gravity.CENTER_VERTICAL
+
+        val up = Ui.button(this, "↑ 上一级")
+        up.setOnClickListener { goUp() }
+        row1.addView(up)
+
+        titleText = TextView(this)
+        titleText.text = "文件管家"
+        titleText.setTextSize(TypedValue.COMPLEX_UNIT_SP, 18f)
+        titleText.setTextColor(Color.parseColor(Ui.TEXT))
+        titleText.setTypeface(Typeface.DEFAULT_BOLD)
+        titleText.maxLines = 1
+        titleText.ellipsize = TextUtils.TruncateAt.MIDDLE
+        titleText.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        row1.addView(titleText)
+
+        bar.addView(row1)
+
+        crumbScroll = HorizontalScrollView(this)
+        crumbScroll.isHorizontalScrollBarEnabled = false
+        crumbScroll.layoutParams = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        crumbBox = LinearLayout(this)
+        crumbBox.orientation = LinearLayout.HORIZONTAL
+        crumbBox.gravity = Gravity.CENTER_VERTICAL
+        crumbScroll.addView(crumbBox)
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.topMargin = Ui.dp(this, 4f)
+        crumbScroll.layoutParams = lp
+        bar.addView(crumbScroll)
+
+        return bar
+    }
+
+    private fun buildBanner(): LinearLayout {
+        banner = LinearLayout(this)
+        banner.orientation = LinearLayout.VERTICAL
+        banner.setPadding(Ui.dp(this, 14f), Ui.dp(this, 12f), Ui.dp(this, 14f), Ui.dp(this, 12f))
+        banner.background = Ui.rounded("#1E2530", 12f, this)
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.setMargins(Ui.dp(this, 12f), Ui.dp(this, 8f), Ui.dp(this, 12f), 0)
+        banner.layoutParams = lp
+        banner.visibility = View.GONE
+
+        bannerText = Ui.label(this, "", 12.5f, Ui.WARN, true)
+        banner.addView(bannerText)
+
+        val detail = Ui.muted(
+            this,
+            "Android 11 起需手动授予「所有文件访问」才能读写整个存储；也可以只浏览，部分目录仍可读。",
+            10.5f
+        )
+        detail.setPadding(0, Ui.dp(this, 4f), 0, 0)
+        banner.addView(detail)
+
+        val b = Ui.button(this, "去授权", true)
+        b.setOnClickListener { requestStorage() }
+        banner.addView(b)
+
+        return banner
+    }
+
+    private fun buildStorageCard(): LinearLayout {
+        storageBox = LinearLayout(this)
+        storageBox.orientation = LinearLayout.VERTICAL
+        storageBox.setPadding(Ui.dp(this, 14f), Ui.dp(this, 12f), Ui.dp(this, 14f), Ui.dp(this, 12f))
+        storageBox.background = Ui.rounded(Ui.CARD, 14f, this)
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.setMargins(Ui.dp(this, 12f), Ui.dp(this, 8f), Ui.dp(this, 12f), 0)
+        storageBox.layoutParams = lp
+        return storageBox
+    }
+
+    private fun buildTabs(): HorizontalScrollView {
+        val scroll = HorizontalScrollView(this)
+        scroll.isHorizontalScrollBarEnabled = false
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.setPadding(Ui.dp(this, 12f), Ui.dp(this, 8f), Ui.dp(this, 12f), Ui.dp(this, 4f))
+
+        data class Tab(val label: String, val action: () -> Unit)
+
+        val tabs = listOf(
+            Tab("内部存储") { openDir(Fs.EXTERNAL_ROOT) },
+            Tab("图片") { openFirstExisting("Pictures", "DCIM") },
+            Tab("视频") { openFirstExisting("Movies", "DCIM") },
+            Tab("音频") { openFirstExisting("Music", "Notifications") },
+            Tab("文档") { openFirstExisting("Documents", "Download") },
+            Tab("下载") { openFirstExisting("Download", "Downloads") },
+            Tab("安装包") { searchFor(".apk") },
+            Tab("压缩包") { searchFor(".zip") },
+            Tab("应用目录") { openDir(appPrivateDir()) }
+        )
+
+        tabs.forEach { tab ->
+            val chip = Ui.chip(this, tab.label)
+            chip.setOnClickListener { tab.action() }
+            row.addView(chip)
+        }
+
+        scroll.addView(row)
+        return scroll
+    }
+
+    // ---------------- 状态刷新 ----------------
+
+    private fun updateChrome() {
+        buildCrumbs()
+        updateTitle()
+        updateToolbar()
+        updateBanner()
+        updateStorage()
+    }
+
+    private fun updateTitle() {
+        titleText.text = when {
+            selectionMode -> "已选择 ${selected.size} 项"
+            searchKey != null -> "搜索：${searchKey}"
+            else -> "文件管家"
+        }
+    }
+
+    private fun buildCrumbs() {
+        crumbBox.removeAllViews()
+        val parts = ArrayList<Pair<String, File>>()
+
+        val rootPath = Fs.canonical(Fs.EXTERNAL_ROOT)
+        val cur = Fs.canonical(currentDir)
+
+        if (cur == rootPath) {
+            parts.add("内部存储" to Fs.EXTERNAL_ROOT)
+        } else if (cur.startsWith(rootPath)) {
+            parts.add("内部存储" to Fs.EXTERNAL_ROOT)
+            var acc = Fs.EXTERNAL_ROOT
+            cur.substring(rootPath.length).trim('/').split('/').filter { it.isNotEmpty() }.forEach { seg ->
+                acc = File(acc, seg)
+                parts.add(seg to acc)
+            }
+        } else {
+            parts.add(currentDir.name.ifEmpty { currentDir.absolutePath } to currentDir)
+        }
+
+        parts.forEachIndexed { index, pair ->
+            if (index > 0) {
+                val sep = Ui.muted(this, "›", 12f)
+                sep.setPadding(Ui.dp(this, 4f), 0, Ui.dp(this, 4f), 0)
+                crumbBox.addView(sep)
+            }
+            val isLast = index == parts.size - 1
+            val tv = Ui.label(
+                this,
+                pair.first,
+                12.5f,
+                if (isLast) Ui.ACCENT else Ui.MUTED,
+                isLast
+            )
+            tv.setPadding(Ui.dp(this, 6f), Ui.dp(this, 4f), Ui.dp(this, 6f), Ui.dp(this, 4f))
+            tv.setOnClickListener { openDir(pair.second) }
+            crumbBox.addView(tv)
+        }
+
+        crumbScroll.post { crumbScroll.fullScroll(View.FOCUS_RIGHT) }
+    }
+
+    private fun updateBanner() {
+        val ok = hasStorage()
+        banner.visibility = if (ok) View.GONE else View.VISIBLE
+        if (!ok) {
+            bannerText.text = if (Build.VERSION.SDK_INT >= 30) {
+                "尚未授予「所有文件访问权限」"
+            } else {
+                "尚未授予存储读写权限"
+            }
+        }
+    }
+
+    private fun updateStorage() {
+        storageBox.removeAllViews()
+        addStorageRow("内部存储", Environment.getDataDirectory())
+        addStorageRow("外置存储", Fs.EXTERNAL_ROOT)
+    }
+
+    private fun addStorageRow(label: String, dir: File) {
+        val total: Long
+        val free: Long
+        try {
+            val st = StatFs(dir.absolutePath)
+            total = st.blockCountLong * st.blockSizeLong
+            free = st.availableBlocksLong * st.blockSizeLong
+        } catch (e: Exception) {
+            return
+        }
+        if (total <= 0) return
+        val used = total - free
+
+        val head = LinearLayout(this)
+        head.orientation = LinearLayout.HORIZONTAL
+        val name = Ui.label(this, label, 12f, Ui.TEXT, true)
+        name.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        head.addView(name)
+        head.addView(Ui.muted(this, "可用 ${Fs.humanSize(free)} / 共 ${Fs.humanSize(total)}", 11f))
+        storageBox.addView(head)
+
+        val bar = Ui.bar(this)
+        val lp = LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 8f))
+        lp.topMargin = Ui.dp(this, 5f)
+        lp.bottomMargin = Ui.dp(this, 8f)
+        bar.layoutParams = lp
+        bar.fraction = used.toFloat() / total.toFloat()
+        storageBox.addView(bar)
+    }
+
+    private fun updateToolbar() {
+        val row = LinearLayout(this)
+        row.orientation = LinearLayout.HORIZONTAL
+        row.setPadding(Ui.dp(this, 10f), Ui.dp(this, 4f), Ui.dp(this, 10f), Ui.dp(this, 10f))
+
+        fun addButton(text: String, primary: Boolean = false, action: () -> Unit) {
+            val b = Ui.button(this, text, primary)
+            b.setOnClickListener { action() }
+            row.addView(b)
+        }
+
+        if (selectionMode) {
+            addButton("全选") {
+                adapter.items.forEach { selected.add(it.file) }
+                updateChrome()
+                adapter.notifyDataSetChanged()
+            }
+            addButton("复制", true) { setClipboard(CLIP_COPY) }
+            addButton("剪切") { setClipboard(CLIP_CUT) }
+            addButton("删除") { confirmDelete() }
+            if (selected.size == 1) addButton("重命名") { renameSelected() }
+            addButton("更多") { showMoreMenu() }
+            addButton("取消") { exitSelection() }
+        } else {
+            addButton("新建文件夹", true) { createFolder() }
+            addButton("排序") { sortDialog() }
+            addButton("搜索") { searchDialog() }
+            addButton("隐藏文件: " + if (showHidden) "显示" else "隐藏") {
+                showHidden = !showHidden
+                savePrefs()
+                refresh()
+                updateChrome()
+            }
+            addButton("全选") {
+                selectionMode = true
+                adapter.items.forEach { selected.add(it.file) }
+                updateChrome()
+                adapter.notifyDataSetChanged()
+            }
+            if (clipboard.isNotEmpty()) {
+                addButton("粘贴 ${clipboard.size} 项", true) { paste() }
+                addButton("清空剪贴板") {
+                    clipboard.clear()
+                    clipboardMode = CLIP_NONE
+                    updateToolbar()
+                }
+            }
+        }
+
+        toolbar.removeAllViews()
+        toolbar.addView(row)
+    }
+
+    // ---------------- 导航 ----------------
+
+    private fun openDir(dir: File) {
+        if (!dir.exists() || !dir.isDirectory) {
+            toast("目录不存在或不可访问")
+            return
+        }
+        if (!dir.canRead()) {
+            toast("没有读取该目录的权限，可能需要在系统设置里授予全部文件访问")
+        }
+        currentDir = dir
+        searchKey = null
+        exitSelection()
+        refresh()
+        updateChrome()
+        listView.setSelection(0)
+    }
+
+    private fun goUp() {
+        if (searchKey != null) {
+            searchKey = null
+            refresh()
+            updateChrome()
+            return
+        }
+        if (selectionMode) {
+            exitSelection()
+            return
+        }
+        if (Fs.isInside(Fs.EXTERNAL_ROOT, currentDir) && Fs.canonical(currentDir) != Fs.canonical(Fs.EXTERNAL_ROOT)) {
+            openDir(currentDir.parentFile ?: Fs.EXTERNAL_ROOT)
+        } else {
+            finish()
+        }
+    }
+
+    override fun onBackPressed() {
+        if (searchKey != null || selectionMode ||
+            (Fs.isInside(Fs.EXTERNAL_ROOT, currentDir) &&
+                Fs.canonical(currentDir) != Fs.canonical(Fs.EXTERNAL_ROOT))
+        ) {
+            goUp()
+        } else {
+            super.onBackPressed()
+        }
+    }
+
+    private fun refresh() {
+        updateBanner()
+        val dir = currentDir
+        val key = searchKey
+        val hidden = showHidden
+        val sKey = sortKey
+        val asc = sortAsc
+
+        Task.run({
+            if (key != null) {
+                Fs.search(dir, key, 300).map { f ->
+                    FileItem(
+                        f.name, f, f.isDirectory,
+                        if (f.isDirectory) 0L else f.length(),
+                        f.lastModified(),
+                        if (f.isDirectory) (f.list()?.size ?: 0) else 0
+                    )
+                }
+            } else {
+                Fs.list(dir, hidden, sKey, asc)
+            }
+        }) { result ->
+            result.onSuccess { items ->
+                adapter.items = items
+                emptyText.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+                emptyText.text = if (key != null) "没有找到匹配项" else "空文件夹"
+            }
+            result.onFailure { e ->
+                adapter.items = emptyList()
+                emptyText.visibility = View.VISIBLE
+                emptyText.text = "读取失败：" + (e.message ?: "未知错误")
+            }
+        }
+    }
+
+    // ---------------- 选择 ----------------
+
+    private fun toggleSelect(f: File) {
+        if (!selected.remove(f)) selected.add(f)
+        if (selected.isEmpty()) selectionMode = false
+        adapter.notifyDataSetChanged()
+        updateChrome()
+    }
+
+    private fun exitSelection() {
+        selectionMode = false
+        selected.clear()
+        adapter.notifyDataSetChanged()
+        updateChrome()
+    }
+
+    private fun setClipboard(mode: Int) {
+        if (selected.isEmpty()) {
+            toast("请先选择文件")
+            return
+        }
+        clipboardMode = mode
+        clipboard.clear()
+        clipboard.addAll(selected)
+        exitSelection()
+        updateToolbar()
+        toast(if (mode == CLIP_CUT) "已剪切 ${clipboard.size} 项，进入目标目录后粘贴" else "已复制 ${clipboard.size} 项，进入目标目录后粘贴")
+    }
+
+    // ---------------- 打开 ----------------
+
+    private fun openItem(item: FileItem) {
+        if (item.isDir) {
+            openDir(item.file)
+        } else {
+            openFile(item.file)
+        }
+    }
+
+    private fun openFile(f: File) {
+        val uri = LocalFilesProvider.uriFor(f)
+        val mime = Fs.mime(f.name)
+        val intent = Intent(Intent.ACTION_VIEW)
+            .setDataAndType(uri, mime)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            startActivity(intent)
+        } catch (e: Exception) {
+            toast("没有可以打开该文件类型的应用")
+        }
+    }
+
+    private fun shareFile(f: File) {
+        val uri = LocalFilesProvider.uriFor(f)
+        val intent = Intent(Intent.ACTION_SEND)
+            .setType(Fs.mime(f.name))
+            .putExtra(Intent.EXTRA_STREAM, uri)
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            startActivity(Intent.createChooser(intent, "分享文件"))
+        } catch (e: Exception) {
+            toast("分享失败：" + (e.message ?: ""))
+        }
+    }
+
+    // ---------------- 操作 ----------------
+
+    private fun createFolder() {
+        inputDialog("新建文件夹", "", "文件夹名称") { name ->
+            if (name.isBlank()) return@inputDialog
+            val f = File(currentDir, name.trim())
+            if (f.exists()) {
+                toast("已存在同名文件或文件夹")
+                return@inputDialog
+            }
+            if (f.mkdirs()) {
+                toast("已创建 ${f.name}")
+                refresh()
+            } else {
+                toast("创建失败，可能没有写权限")
+            }
+        }
+    }
+
+    private fun renameSelected() {
+        val f = selected.firstOrNull() ?: return
+        inputDialog("重命名", f.name, "新名称") { name ->
+            if (name.isBlank() || name.trim() == f.name) return@inputDialog
+            val target = File(f.parentFile, name.trim())
+            if (target.exists()) {
+                toast("目标名称已存在")
+                return@inputDialog
+            }
+            if (f.renameTo(target)) {
+                toast("已重命名")
+                exitSelection()
+                refresh()
+            } else {
+                toast("重命名失败")
+            }
+        }
+    }
+
+    private fun confirmDelete() {
+        if (selected.isEmpty()) return
+        AlertDialog.Builder(this)
+            .setTitle("删除 ${selected.size} 项")
+            .setMessage("此操作不可撤销，确定删除？")
+            .setNegativeButton("取消", null)
+            .setPositiveButton("删除") { _, _ ->
+                val targets = selected.toList()
+                runTask("正在删除…") {
+                    var ok = 0
+                    var fail = 0
+                    targets.forEach { if (Fs.deleteRecursive(it)) ok++ else fail++ }
+                    if (fail == 0) "已删除 $ok 项" else "删除完成 $ok 项，失败 $fail 项"
+                }
+                exitSelection()
+            }
+            .show()
+    }
+
+    private fun paste() {
+        if (clipboard.isEmpty()) return
+        val dest = currentDir
+        val mode = clipboardMode
+        val srcs = clipboard.toList()
+
+        runTask(if (mode == CLIP_CUT) "正在移动…" else "正在复制…") {
+            var ok = 0
+            var fail = 0
+            srcs.forEach { src ->
+                if (Fs.isInside(src, dest)) {
+                    fail++
+                    return@forEach
+                }
+                if (mode == CLIP_CUT) {
+                    val target = Fs.unique(dest, src.name)
+                    var moved = false
+                    try {
+                        moved = src.renameTo(target)
+                    } catch (e: Exception) {
+                        moved = false
+                    }
+                    if (moved) {
+                        ok++
+                    } else if (Fs.copyInto(src, dest) != null) {
+                        Fs.deleteRecursive(src)
+                        ok++
+                    } else {
+                        fail++
+                    }
+                } else {
+                    if (Fs.copyInto(src, dest) != null) ok++ else fail++
+                }
+            }
+            if (fail == 0) "完成，共 $ok 项" else "完成 $ok 项，失败 $fail 项"
+        }
+
+        if (mode == CLIP_CUT) {
+            clipboard.clear()
+            clipboardMode = CLIP_NONE
+        }
+        updateToolbar()
+    }
+
+    private fun showMoreMenu() {
+        val items = arrayOf("压缩为 ZIP", "解压 ZIP", "分享", "属性")
+        AlertDialog.Builder(this)
+            .setTitle("更多操作")
+            .setItems(items) { _, which ->
+                when (which) {
+                    0 -> compressSelected()
+                    1 -> extractSelected()
+                    2 -> selected.firstOrNull()?.let { shareFile(it) }
+                    3 -> showDetail()
+                }
+            }
+            .show()
+    }
+
+    private fun compressSelected() {
+        if (selected.isEmpty()) return
+        val srcs = selected.toList()
+        val out = Fs.unique(currentDir, (srcs.firstOrNull()?.name ?: "archive") + ".zip")
+        runTask("正在压缩…") {
+            val n = Zips.compress(srcs, out)
+            if (n >= 0) "压缩完成：${out.name}" else "压缩失败"
+        }
+        exitSelection()
+    }
+
+    private fun extractSelected() {
+        val zip = selected.firstOrNull() ?: return
+        if (Fs.ext(zip.name) != "zip") {
+            toast("请选择一个 .zip 文件")
+            return
+        }
+        val base = zip.name.removeSuffix(".zip").ifBlank { "unzipped" }
+        val outDir = Fs.unique(currentDir, base)
+        runTask("正在解压…") {
+            val n = Zips.extract(zip, outDir)
+            if (n > 0) "解压完成 $n 个条目 → ${outDir.name}" else "解压失败"
+        }
+        exitSelection()
+    }
+
+    private fun showDetail() {
+        val f = selected.firstOrNull() ?: return
+        val sb = StringBuilder()
+        sb.append("路径：").append(f.absolutePath).append("\n")
+        sb.append("类型：").append(if (f.isDirectory) "文件夹" else Fs.mime(f.name)).append("\n")
+        sb.append("修改时间：").append(Fs.date(f.lastModified())).append("\n")
+        if (f.isDirectory) {
+            sb.append("子项：").append(f.list()?.size ?: 0).append(" 个\n")
+        } else {
+            sb.append("大小：").append(Fs.humanSize(f.length()))
+                .append(" (").append(f.length()).append(" 字节)\n")
+        }
+        sb.append("可读：").append(if (f.canRead()) "是" else "否")
+        sb.append("  可写：").append(if (f.canWrite()) "是" else "否")
+
+        AlertDialog.Builder(this)
+            .setTitle(f.name)
+            .setMessage(sb.toString())
+            .setPositiveButton("关闭", null)
+            .setNeutralButton("分享") { _, _ -> shareFile(f) }
+            .show()
+    }
+
+    private fun sortDialog() {
+        val names = arrayOf("名称", "大小", "修改时间", "类型")
+        val checked = sortKey
+        AlertDialog.Builder(this)
+            .setTitle("排序方式")
+            .setSingleChoiceItems(names, checked) { dialog, which ->
+                sortKey = which
+                savePrefs()
+                dialog.dismiss()
+                refresh()
+                updateToolbar()
+            }
+            .setNeutralButton(if (sortAsc) "当前：升序" else "当前：降序") { _, _ ->
+                sortAsc = !sortAsc
+                savePrefs()
+                refresh()
+                updateToolbar()
+            }
+            .show()
+    }
+
+    private fun searchDialog() {
+        inputDialog("搜索文件", searchKey ?: "", "文件名关键词") { key ->
+            if (key.isBlank()) return@inputDialog
+            searchKey = key.trim()
+            refresh()
+            updateChrome()
+        }
+    }
+
+    // ---------------- 工具 ----------------
+
+    private fun runTask(message: String, work: () -> String) {
+        val dlg = ProgressDialog(this)
+        dlg.setMessage(message)
+        dlg.setCancelable(false)
+        try {
+            dlg.show()
+        } catch (e: Exception) {
+        }
+        Task.run(work) { result ->
+            try {
+                dlg.dismiss()
+            } catch (e: Exception) {
+            }
+            result.onSuccess { msg -> toast(msg) }
+            result.onFailure { e -> toast("操作失败：" + (e.message ?: "未知错误")) }
+            refresh()
+        }
+    }
+
+    private fun inputDialog(
+        title: String,
+        initial: String,
+        hint: String,
+        onOk: (String) -> Unit
+    ) {
+        val input = EditText(this)
+        input.hint = hint
+        input.setText(initial)
+        input.inputType = InputType.TYPE_CLASS_TEXT
+        input.setSingleLine(true)
+        val box = LinearLayout(this)
+        box.setPadding(Ui.dp(this, 18f), Ui.dp(this, 6f), Ui.dp(this, 18f), 0)
+        box.addView(input)
+        val lp = LinearLayout.LayoutParams(LinearLayout.LayoutParams.MATCH_PARENT, LinearLayout.LayoutParams.WRAP_CONTENT)
+        input.layoutParams = lp
+
+        AlertDialog.Builder(this)
+            .setTitle(title)
+            .setView(box)
+            .setNegativeButton("取消", null)
+            .setPositiveButton("确定") { _, _ -> onOk(input.text.toString()) }
+            .show()
+    }
+
+    private fun toast(msg: String) {
+        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+    }
+
+    // ---------------- 权限 ----------------
+
+    private fun hasStorage(): Boolean =
+        if (Build.VERSION.SDK_INT >= 30) {
+            Environment.isExternalStorageManager()
+        } else {
+            checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE) == PackageManager.PERMISSION_GRANTED
+        }
+
+    private fun requestStorage() {
+        if (Build.VERSION.SDK_INT >= 30) {
+            val intent = Intent(Settings.ACTION_MANAGE_APP_ALL_FILES_ACCESS_PERMISSION)
+            intent.data = Uri.parse("package:$packageName")
+            try {
+                startActivity(intent)
+            } catch (e: Exception) {
+                try {
+                    startActivity(Intent(Settings.ACTION_MANAGE_ALL_FILES_ACCESS_PERMISSION))
+                } catch (e2: Exception) {
+                    toast("无法打开权限设置页")
+                }
+            }
+        } else {
+            val perms = arrayOf(
+                Manifest.permission.READ_EXTERNAL_STORAGE,
+                Manifest.permission.WRITE_EXTERNAL_STORAGE
+            )
+            requestPermissions(perms, REQ_STORAGE)
+        }
+    }
+
+    override fun onRequestPermissionsResult(
+        requestCode: Int,
+        permissions: Array<out String>,
+        grantResults: IntArray
+    ) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (requestCode == REQ_STORAGE) {
+            lastGranted = hasStorage()
+            updateBanner()
+            refresh()
+        }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val now = hasStorage()
+        if (now != lastGranted) {
+            lastGranted = now
+            refresh()
+            updateChrome()
+        }
+    }
+
+    // ---------------- 目录快捷入口 ----------------
+
+    private fun openFirstExisting(vararg names: String) {
+        for (n in names) {
+            val f = File(Fs.EXTERNAL_ROOT, n)
+            if (f.exists() && f.isDirectory) {
+                openDir(f)
+                return
+            }
+        }
+        toast("本机没有 " + names.joinToString("/") + " 目录")
+        openDir(Fs.EXTERNAL_ROOT)
+    }
+
+    private fun searchFor(suffix: String) {
+        currentDir = Fs.EXTERNAL_ROOT
+        searchKey = suffix
+        exitSelection()
+        refresh()
+        updateChrome()
+    }
+
+    private fun appPrivateDir(): File =
+        getExternalFilesDir(null) ?: File(filesDir.absolutePath)
+
+    // ---------------- 偏好 ----------------
+
+    private fun loadPrefs() {
+        val sp = getSharedPreferences("file_explorer", Context.MODE_PRIVATE)
+        showHidden = sp.getBoolean("hidden", false)
+        sortKey = sp.getInt("sort", SortKey.NAME)
+        sortAsc = sp.getBoolean("asc", true)
+    }
+
+    private fun savePrefs() {
+        getSharedPreferences("file_explorer", Context.MODE_PRIVATE).edit()
+            .putBoolean("hidden", showHidden)
+            .putInt("sort", sortKey)
+            .putBoolean("asc", sortAsc)
+            .apply()
+    }
+
+    companion object {
+        const val CLIP_NONE = 0
+        const val CLIP_COPY = 1
+        const val CLIP_CUT = 2
+        const val REQ_STORAGE = 1001
+    }
+}
