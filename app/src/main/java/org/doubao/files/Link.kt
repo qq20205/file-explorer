@@ -1,6 +1,8 @@
 package org.doubao.files
 
 import android.content.Context
+import android.net.wifi.WifiManager
+import android.os.Build
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -10,11 +12,18 @@ import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.DatagramPacket
+import java.net.DatagramSocket
 import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.NetworkInterface
+import java.net.SocketTimeoutException
 import java.net.ServerSocket
 import java.net.Socket
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Collections
 import java.util.Locale
 import java.util.concurrent.Executors
 
@@ -32,6 +41,9 @@ import java.util.concurrent.Executors
 object Link {
 
     private const val RECEIVE_DIR = "FileLink"
+    private const val UDP_PORT = 9634
+    private const val DISCOVER = "FILESHARE_DISCOVER"
+    private const val OFFER = "FILESHARE_OFFER"
 
     @Volatile
     var localPort: Int = 0
@@ -57,6 +69,11 @@ object Link {
     var onReceive: ((File) -> Unit)? = null
     var onPeerChange: (() -> Unit)? = null
 
+    private var appCtx: Context? = null
+    private var udpThread: Thread? = null
+
+    @Volatile
+    private var udpListening = false
     private var server: ServerSocket? = null
     private var thread: Thread? = null
     private val pool = Executors.newFixedThreadPool(4)
@@ -70,8 +87,55 @@ object Link {
         return dir
     }
 
-    /** 本机在局域网里的地址 */
-    fun localIp(): String? = HttpShare.ips().firstOrNull()
+    fun init(ctx: Context) {
+        if (appCtx == null) appCtx = ctx.applicationContext
+    }
+
+    fun deviceName(): String = (Build.MODEL ?: "Android 手机").trim()
+
+    /** 接口优先级：wlan 最优，其次热点 ap、有线，最后是其它；VPN/蜂窝排在后面 */
+    private fun ifaceRank(name: String): Int = when {
+        name.startsWith("wlan") -> 0
+        name.startsWith("ap") || name.contains("softap") || name == "swlan0" -> 1
+        name.startsWith("eth") -> 2
+        name.startsWith("rndis") || name.startsWith("usb") -> 3
+        name.startsWith("tun") || name.startsWith("ppp") || name.startsWith("rmnet") -> 9
+        else -> 5
+    }
+
+    fun localIps(): List<String> {
+        val pairs = ArrayList<Pair<Int, String>>()
+        try {
+            for (nif in Collections.list(NetworkInterface.getNetworkInterfaces())) {
+                if (!nif.isUp || nif.isLoopback) continue
+                val rank = ifaceRank(nif.name)
+                for (addr in Collections.list(nif.inetAddresses)) {
+                    if (addr is java.net.Inet4Address && addr.isSiteLocalAddress) {
+                        val ip = addr.hostAddress ?: continue
+                        if (pairs.none { it.second == ip }) pairs.add(rank to ip)
+                    }
+                }
+            }
+        } catch (e: Exception) {
+        }
+        return pairs.sortedBy { it.first }.map { it.second }
+    }
+
+    /** 本机在局域网里的地址（优先 WiFi，其次热点） */
+    fun localIp(): String? = localIps().firstOrNull()
+
+    /** 与对方同网段的本机地址，找不到就退回最优地址 */
+    fun ipForPeer(peer: String): String? {
+        val target = peer.split(".")
+        val all = localIps()
+        if (target.size == 4) {
+            val prefix = target.subList(0, 3).joinToString(".")
+            all.firstOrNull { it.startsWith("$prefix.") }?.let { return it }
+        }
+        return all.firstOrNull()
+    }
+
+    private fun ipForPeer(peer: InetAddress): String? = ipForPeer(peer.hostAddress ?: "")
 
     fun newToken(): String {
         val t = String.format(Locale.US, "%04d", (1000..9999).random())
@@ -127,6 +191,7 @@ object Link {
         }
         thread?.isDaemon = true
         thread?.start()
+        startUdpResponder()
         return chosen
     }
 
@@ -138,6 +203,7 @@ object Link {
         }
         server = null
         thread = null
+        stopUdpResponder()
         localPort = 0
         peerIp = null
         peerPort = 0
@@ -280,38 +346,86 @@ object Link {
      * 加入对方：请求对方 /hello，把自己地址带过去。
      * 成功后双方都记录彼此的 ip:port，任一方都能推文件。
      */
-    fun join(ip: String, port: Int, code: String): Pair<Boolean, String> {
+    fun join(rawIp: String, rawPort: Int, rawCode: String): Pair<Boolean, String> {
+        val ip = rawIp.trim().removePrefix("http://").removePrefix("https://").substringBefore("/")
+        val port = rawPort
+        if (ip.isEmpty() || port <= 0) return false to "地址不完整"
+        val code = rawCode.trim()
+
         val myPort = startServer()
-        if (myPort == 0) return false to "本机服务启动失败（9633-9643 被占用）"
+        if (myPort == 0) return false to "本机服务启动失败（9633-9643 全部被占用）"
         token = code
 
-        val myIp = localIp()
+        // 告诉对方「我这边的地址」，且优先挑与对方同网段的那个
+        val myIp = ipForPeer(ip)
         val back = if (myIp != null) "$myIp:$myPort" else ""
 
         return try {
             val url = URL("http://$ip:$port/hello?token=${enc(code)}&back=${enc(back)}")
             val conn = url.openConnection() as HttpURLConnection
             conn.connectTimeout = 4000
-            conn.readTimeout = 4000
+            conn.readTimeout = 5000
             conn.requestMethod = "GET"
-            val resp = conn.inputStream.use { it.readBytes().toString(Charsets.UTF_8) }
+            conn.useCaches = false
             val status = conn.responseCode
+            val body = try {
+                (if (status in 200..299) conn.inputStream else conn.errorStream)
+                    ?.use { it.readBytes().toString(Charsets.UTF_8) } ?: ""
+            } catch (e: Exception) {
+                ""
+            }
             conn.disconnect()
-            if (status == 200) {
-                peerIp = ip
-                peerPort = port
-                notifyPeer()
-                true to "已连接 $ip:$port"
-            } else {
-                // 读错误流，保持连接状态干净
-                peerIp = null
-                peerPort = 0
-                false to "连接被拒绝（$status）：连接码可能不对"
+
+            when {
+                status == 200 -> {
+                    peerIp = ip
+                    peerPort = port
+                    notifyPeer()
+                    val back2 = if (pingPeer(ip, port)) "双向可达" else "已连上（对方暂时没回应，可能后台被限）"
+                    true to "已连接 $ip:$port · $back2"
+                }
+                status == 403 -> {
+                    peerIp = null
+                    peerPort = 0
+                    false to "连接码不对：对方显示的 4 位数字才有效"
+                }
+                else -> {
+                    peerIp = null
+                    peerPort = 0
+                    false to "对方拒绝连接（HTTP $status）$body"
+                }
             }
         } catch (e: Exception) {
             peerIp = null
             peerPort = 0
-            false to "连不上 $ip:$port：" + (e.message ?: "网络不通")
+            val m = e.message ?: ""
+            val tip = when {
+                m.contains("Cleartext", true) || m.contains("CLEARTEXT", true) ->
+                    "系统拦下了明文 HTTP（v1.7 已放开，如仍出现请反馈）"
+                m.contains("timed out", true) || m.contains("timeout", true) ->
+                    "超时：检查两台手机是否在同一 WiFi，或路由器是否开了「AP 隔离」"
+                m.contains("refused", true) ->
+                    "对方端口没开：那边要先点「我当主机」"
+                m.contains("No route", true) || m.contains("unreachable", true) ->
+                    "网络不可达：确认对方 IP 是当前 WiFi 的地址"
+                else -> m.ifEmpty { "网络错误" }
+            }
+            false to "连不上 $ip:$port：$tip"
+        }
+    }
+
+    /** 连上后用对方的 /ping 再确认一次链路 */
+    private fun pingPeer(ip: String, port: Int): Boolean {
+        return try {
+            val conn = URL("http://$ip:$port/ping").openConnection() as HttpURLConnection
+            conn.connectTimeout = 3000
+            conn.readTimeout = 3000
+            conn.requestMethod = "GET"
+            val ok = conn.responseCode == 200
+            conn.disconnect()
+            ok
+        } catch (e: Exception) {
+            false
         }
     }
 
@@ -352,6 +466,140 @@ object Link {
         } catch (e: Exception) {
             false to "发送失败：" + (e.message ?: "网络错误")
         }
+    }
+
+    // ---------------- 局域网自动发现（UDP 广播） ----------------
+
+    fun startUdpResponder() {
+        if (udpListening || appCtx == null) return
+        udpListening = true
+        udpThread = Thread {
+            var lock: WifiManager.MulticastLock? = null
+            var ds: DatagramSocket? = null
+            try {
+                val wifi = appCtx?.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                lock = wifi?.createMulticastLock("filelink-udp")?.apply {
+                    setReferenceCounted(false)
+                    acquire()
+                }
+                ds = DatagramSocket(null)
+                ds.reuseAddress = true
+                ds.broadcast = true
+                ds.bind(InetSocketAddress(UDP_PORT))
+                ds.soTimeout = 2500
+            } catch (e: Exception) {
+                try { ds?.close() } catch (x: Exception) {}
+                udpListening = false
+                try { lock?.release() } catch (x: Exception) {}
+                return@Thread
+            }
+            val socket = ds!!
+            while (udpListening) {
+                try {
+                    val buf = ByteArray(512)
+                    val pkt = DatagramPacket(buf, buf.size)
+                    socket.receive(pkt)
+                    val msg = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
+                    if (msg.startsWith(DISCOVER)) {
+                        val myIp = ipForPeer(pkt.address ?: return@Thread) ?: localIp() ?: ""
+                        val reply = "$OFFER|${deviceName()}|$myIp|$localPort|${token ?: ""}"
+                        val rp = DatagramPacket(
+                            reply.toByteArray(Charsets.UTF_8), reply.length,
+                            pkt.address, pkt.port
+                        )
+                        socket.send(rp)
+                    }
+                } catch (e: SocketTimeoutException) {
+                    continue
+                } catch (e: Exception) {
+                    break
+                }
+            }
+            try { socket.close() } catch (e: Exception) {}
+            try { lock?.release() } catch (e: Exception) {}
+        }
+        udpThread?.isDaemon = true
+        udpThread?.start()
+    }
+
+    fun stopUdpResponder() {
+        udpListening = false
+        try { udpThread?.interrupt() } catch (e: Exception) {}
+        udpThread = null
+    }
+
+    data class Found(val name: String, val ip: String, val port: Int, val token: String)
+
+    /** 广播搜索同网段开着互联的手机 */
+    fun discover(timeoutMs: Long = 4500): List<Found> {
+        val ctx = appCtx ?: return emptyList()
+        val found = LinkedHashMap<String, Found>()
+        var lock: WifiManager.MulticastLock? = null
+        var socket: DatagramSocket? = null
+        try {
+            val wifi = ctx.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            lock = wifi?.createMulticastLock("filelink-scan")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+            val s = DatagramSocket()
+            socket = s
+            s.broadcast = true
+            s.soTimeout = 700
+
+            val payload = ("$DISCOVER|${deviceName()}").toByteArray(Charsets.UTF_8)
+            val targets = ArrayList<InetAddress>()
+            try { targets.add(InetAddress.getByName("255.255.255.255")) } catch (e: Exception) {}
+            localIps().forEach { ip ->
+                val p = ip.split(".")
+                if (p.size == 4) {
+                    try {
+                        targets.add(InetAddress.getByName("${p[0]}.${p[1]}.${p[2]}.255"))
+                    } catch (e: Exception) {}
+                }
+            }
+
+            val sender = Thread {
+                repeat(4) {
+                    targets.forEach { t ->
+                        try {
+                            s.send(DatagramPacket(payload, payload.size, t, UDP_PORT))
+                        } catch (e: Exception) {
+                        }
+                    }
+                    try { Thread.sleep(350) } catch (e: Exception) {}
+                }
+            }
+            sender.isDaemon = true
+            sender.start()
+
+            val end = System.currentTimeMillis() + timeoutMs
+            while (System.currentTimeMillis() < end) {
+                try {
+                    val buf = ByteArray(512)
+                    val pkt = DatagramPacket(buf, buf.size)
+                    s.receive(pkt)
+                    val msg = String(pkt.data, 0, pkt.length, Charsets.UTF_8)
+                    if (msg.startsWith("$OFFER|")) {
+                        val f = msg.split("|")
+                        if (f.size >= 5) {
+                            val ip = f[2]
+                            val port = f[3].toIntOrNull() ?: 0
+                            if (ip.isNotEmpty() && port > 0) {
+                                found["$ip:$port"] = Found(f[1], ip, port, f[4])
+                            }
+                        }
+                    }
+                } catch (e: SocketTimeoutException) {
+                    // 还在等，继续
+                }
+            }
+        } catch (e: Exception) {
+        } finally {
+            try { socket?.close() } catch (e: Exception) {}
+            try { lock?.release() } catch (e: Exception) {}
+        }
+        return found.values.toList()
     }
 
     private fun enc(s: String): String = URLEncoder.encode(s, "UTF-8").replace("+", "%20")

@@ -31,9 +31,13 @@ class LinkActivity : Activity() {
 
     private val handler = Handler(Looper.getMainLooper())
     private val received = ArrayList<File>()
+    private val found = ArrayList<Link.Found>()
+    private lateinit var foundBox: LinearLayout
+    private var scanning = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        Link.init(this)
         window.statusBarColor = Color.parseColor("#141821")
         window.navigationBarColor = Color.parseColor(Ui.BG)
 
@@ -78,9 +82,9 @@ class LinkActivity : Activity() {
         val host = Ui.button(this, "我当主机", true)
         host.setOnClickListener { startHost() }
         row1.addView(host)
-        val join = Ui.button(this, "加入对方")
-        join.setOnClickListener { joinDialog() }
-        row1.addView(join)
+        val scan = Ui.button(this, "发现附近设备")
+        scan.setOnClickListener { scan() }
+        row1.addView(scan)
         val disc = Ui.button(this, "断开")
         disc.setOnClickListener {
             Link.disconnect()
@@ -101,22 +105,37 @@ class LinkActivity : Activity() {
             startActivity(Intent(this, AppsActivity::class.java).putExtra("link", true))
         }
         row2.addView(apps)
+        card.addView(row2)
+
+        val row3 = LinearLayout(this)
+        row3.orientation = LinearLayout.HORIZONTAL
+        row3.setPadding(0, Ui.dp(this, 4f), 0, 0)
+        val manual = Ui.button(this, "手动输入地址")
+        manual.setOnClickListener { joinDialog() }
+        row3.addView(manual)
         val recv = Ui.button(this, "接收目录")
         recv.setOnClickListener {
             toast("接收目录：" + Link.receiveDir().absolutePath)
         }
-        row2.addView(recv)
-        card.addView(row2)
+        row3.addView(recv)
+        card.addView(row3)
 
         root.addView(card)
+
+        val foundTitle = Ui.label(this, "附近设备", 13f, Ui.TEXT, true)
+        foundTitle.setPadding(0, Ui.dp(this, 16f), 0, Ui.dp(this, 4f))
+        root.addView(foundTitle)
+        foundBox = LinearLayout(this)
+        foundBox.orientation = LinearLayout.VERTICAL
+        root.addView(foundBox)
 
         val help = Ui.muted(
             this,
             "用法：\n" +
-                "1）两台手机都装了这个 App。A 点「我当主机」，屏幕上会出现连接码。\n" +
-                "2）B 点「加入对方」，输入 A 的 IP、端口和连接码。\n" +
-                "3）连上后，两边都能「发送文件」或「发送已装应用」，对方手机会收到并存在 /sdcard/FileLink/。\n\n" +
-                "局域网（同一 WiFi）和热点（一方开热点、另一方连上）都能用。",
+                "1）A 点「我当主机」，会生成连接码，并开始广播自己。\n" +
+                "2）B 点「发现附近设备」，列表里会出现 A，点一下就连上，不用手输。\n" +
+                "3）连上后两边都能推文件、图片、视频和已装应用，收到的存在 /sdcard/FileLink/。\n\n" +
+                "同一个 WiFi 或一方开热点都能用。若发现不到：确认两台在同一网络、路由器没开「AP 隔离」，必要时用「手动输入地址」。",
             12f
         )
         help.setPadding(0, Ui.dp(this, 14f), 0, 0)
@@ -141,6 +160,7 @@ class LinkActivity : Activity() {
         Link.onPeerChange = { refresh() }
 
         renderReceived()
+        renderFound()
         refresh()
     }
 
@@ -151,15 +171,16 @@ class LinkActivity : Activity() {
             return
         }
         val code = Link.newToken()
-        val ip = Link.localIp()
+        val ips = Link.localIps()
         refresh()
-        if (ip != null) {
+        if (ips.isNotEmpty()) {
             AlertDialog.Builder(this)
                 .setTitle("等待对方连接")
                 .setMessage(
-                    "把这几个信息给对方：\n\n" +
-                        "IP：$ip\n端口：$port\n连接码：$code\n\n" +
-                        "对方在「加入对方」里填完就能连上。手机开热点时，IP 一般是 192.168.43.x。"
+                    "对方点「发现附近设备」应该能直接看到你。\n\n" +
+                        "手动连接时用：\nIP：" + ips.joinToString(" 或 ") +
+                        "\n端口：$port\n连接码：$code\n\n" +
+                        "开热点给对方连时，对方看到的通常是你热点的地址。"
                 )
                 .setPositiveButton("知道了", null)
                 .show()
@@ -218,17 +239,90 @@ class LinkActivity : Activity() {
             if (Link.connected()) {
                 statusText.text = "● 已连接：${Link.peerIp}:${Link.peerPort}"
                 statusText.setTextColor(Color.parseColor(Ui.OK))
-                val ip = Link.localIp() ?: "-"
-                detailText.text = "本机 $ip:${Link.localPort}   连接码 ${Link.token ?: "-"}\n双向可推：文件、图片、视频、已装应用 APK"
+                detailText.text = "本机 ${Link.localIps().joinToString(" / ").ifEmpty { "-" }}:${Link.localPort}\n连接码 ${Link.token ?: "-"} · 双向可推文件、图片、视频、已装应用"
             } else if (Link.listening) {
                 statusText.text = "● 等待对方连接"
                 statusText.setTextColor(Color.parseColor(Ui.WARN))
-                detailText.text = "本机端口 ${Link.localPort}   连接码 ${Link.token ?: "-"}\n把 IP + 端口 + 连接码发给对方"
+                detailText.text = "本机 ${Link.localIps().joinToString(" / ").ifEmpty { "未连网络" }}:${Link.localPort}\n连接码 ${Link.token ?: "-"} · 对方点「发现附近设备」可直接找到你"
             } else {
                 statusText.text = "未连接"
                 statusText.setTextColor(Color.parseColor(Ui.MUTED))
                 detailText.text = "点「我当主机」生成连接码，或「加入对方」输入对方的地址"
             }
+        }
+    }
+
+    private fun scan() {
+        if (scanning) return
+        if (!Link.listening) {
+            toast("先点「我当主机」或直接扫描，等待同网络设备")
+        }
+        scanning = true
+        found.clear()
+        renderFound()
+        foundBox.addView(Ui.muted(this, "正在搜索同网络的设备…", 11.5f))
+        Task.run({ Link.discover(5000) }) { r ->
+            scanning = false
+            r.onSuccess { list ->
+                found.clear()
+                found.addAll(list)
+                renderFound()
+                if (found.isEmpty()) toast("没找到设备：确认对方也点了「我当主机」，且在同一 WiFi")
+            }
+            r.onFailure { e ->
+                renderFound()
+                toast("搜索失败：" + (e.message ?: ""))
+            }
+        }
+    }
+
+    private fun renderFound() {
+        foundBox.removeAllViews()
+        if (scanning) return
+        if (found.isEmpty()) {
+            foundBox.addView(Ui.muted(this, "还没扫描。两台手机在同一 WiFi 或热点下，点上面的「发现附近设备」。", 11.5f))
+            return
+        }
+        found.forEach { f ->
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.HORIZONTAL
+            row.gravity = Gravity.CENTER_VERTICAL
+            row.setPadding(Ui.dp(this, 12f), Ui.dp(this, 11f), Ui.dp(this, 12f), Ui.dp(this, 11f))
+            row.background = Ui.rounded(Ui.CARD, 12f, this)
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            lp.topMargin = Ui.dp(this, 6f)
+            row.layoutParams = lp
+
+            val box = LinearLayout(this)
+            box.orientation = LinearLayout.VERTICAL
+            box.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            box.addView(Ui.label(this, "📱 ${f.name}", 13.5f, Ui.TEXT, true))
+            val sub = Ui.muted(this, "${f.ip}:${f.port}", 11f)
+            sub.setPadding(0, Ui.dp(this, 2f), 0, 0)
+            box.addView(sub)
+            row.addView(box)
+
+            row.addView(Ui.label(this, "连接 ›", 12.5f, Ui.ACCENT, true))
+
+            row.setOnClickListener { connectTo(f) }
+            foundBox.addView(row)
+        }
+    }
+
+    private fun connectTo(f: Link.Found) {
+        toast("正在连接 ${f.name} …")
+        Task.run({ Link.join(f.ip, f.port, f.token) }) { r ->
+            r.onSuccess { (ok, msg) ->
+                toast(msg)
+                refresh()
+                if (ok) {
+                    found.clear()
+                    renderFound()
+                }
+            }
+            r.onFailure { e -> toast(e.message ?: "连接失败") }
         }
     }
 
