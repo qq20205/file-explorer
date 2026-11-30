@@ -248,19 +248,46 @@ object Link {
         when {
             path == "/hello" -> {
                 val t = param(query, "token")
-                val back = param(query, "back")
                 if (token != null && t != token) {
                     respond(output, 403, "连接码不匹配")
                     return
                 }
-                if (back != null && back.contains(":")) {
-                    peerIp = back.substringBefore(":")
-                    peerPort = back.substringAfter(":").toIntOrNull() ?: 0
+                if (token == null && !t.isNullOrEmpty()) token = t
+
+                // 注意：back 是 URL 编码过的，冒号会变成 %3A，必须先解码
+                val rawBack = param(query, "back") ?: ""
+                val back = try {
+                    java.net.URLDecoder.decode(rawBack, "UTF-8")
+                } catch (e: Exception) {
+                    rawBack
+                }
+                var ip: String? = null
+                var port = 0
+                val fromBack = back.contains(":")
+                if (fromBack) {
+                    ip = back.substringBefore(":").trim()
+                    port = back.substringAfter(":").trim().toIntOrNull() ?: 0
+                }
+                // 对方没带地址（老版本）时，用本次连接的来源 IP 兜底，端口默认 9633
+                if (ip.isNullOrEmpty()) {
+                    try {
+                        ip = sock.inetAddress?.hostAddress
+                    } catch (e: Exception) {
+                    }
+                    if (port <= 0) port = 9633
+                }
+                if (!ip.isNullOrEmpty() && port > 0) {
+                    peerIp = ip
+                    peerPort = port
                     notifyPeer()
                 }
-                // 旧版客户端用旧 token 连接时同步
-                if (token == null) token = t
-                respond(output, 200, "OK $localPort")
+                respond(output, 200, "OK $localPort PEER ${if (peerIp != null) 1 else 0}")
+
+                // 对方没带端口（旧版本）：异步在 9633-9643 里找它真正的服务端口
+                val probeIp = ip
+                if (!fromBack && !probeIp.isNullOrEmpty()) {
+                    pool.execute { probePeer(probeIp) }
+                }
             }
 
             path == "/push" -> {
@@ -381,8 +408,14 @@ object Link {
                     peerIp = ip
                     peerPort = port
                     notifyPeer()
-                    val back2 = if (pingPeer(ip, port)) "双向可达" else "已连上（对方暂时没回应，可能后台被限）"
-                    true to "已连接 $ip:$port · $back2"
+                    val bothWay = body.contains("PEER 1")
+                    val reachable = pingPeer(ip, port)
+                    val desc = when {
+                        !bothWay -> "对方没记下你的地址，暂时只能单向推送（对方可能还是旧版本）"
+                        reachable -> "双向就绪"
+                        else -> "对方暂时没回应，可能后台被限制"
+                    }
+                    true to "已连接 $ip:$port · $desc"
                 }
                 status == 403 -> {
                     peerIp = null
@@ -414,6 +447,33 @@ object Link {
         }
     }
 
+    /** 对方没告诉我们端口时，扫 9633-9643 找出它真正的服务端口 */
+    private fun probePeer(ip: String) {
+        for (p in 9633..9643) {
+            if (p == localPort) continue
+            if (pingQuick(ip, p)) {
+                peerIp = ip
+                peerPort = p
+                notifyPeer()
+                return
+            }
+        }
+    }
+
+    private fun pingQuick(ip: String, port: Int): Boolean {
+        return try {
+            val conn = URL("http://$ip:$port/ping").openConnection() as HttpURLConnection
+            conn.connectTimeout = 900
+            conn.readTimeout = 900
+            conn.requestMethod = "GET"
+            val ok = conn.responseCode == 200
+            conn.disconnect()
+            ok
+        } catch (e: Exception) {
+            false
+        }
+    }
+
     /** 连上后用对方的 /ping 再确认一次链路 */
     private fun pingPeer(ip: String, port: Int): Boolean {
         return try {
@@ -432,7 +492,7 @@ object Link {
     /** 推一个文件给对方 */
     fun push(f: File): Pair<Boolean, String> {
         val ip = peerIp ?: return false to "还没连上对方"
-        val port = peerPort
+        val port = if (peerPort > 0) peerPort else 9633
         val t = token ?: return false to "缺少连接码"
         if (!f.exists() || !f.canRead()) return false to "读不到这个文件：${f.name}"
 
