@@ -33,6 +33,7 @@ class LinkActivity : Activity() {
     private val received = ArrayList<File>()
     private val found = ArrayList<Link.Found>()
     private lateinit var foundBox: LinearLayout
+    private lateinit var transferBox: LinearLayout
     private var scanning = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -142,6 +143,27 @@ class LinkActivity : Activity() {
         help.setLineSpacing(0f, 1.25f)
         root.addView(help)
 
+        val transTitle = Ui.label(this, "传输记录", 13f, Ui.TEXT, true)
+        transTitle.setPadding(0, Ui.dp(this, 18f), 0, Ui.dp(this, 4f))
+        val clearBtn = Ui.label(this, "清空", 11.5f, Ui.MUTED)
+        clearBtn.setOnClickListener {
+            Link.clearTransfers()
+            renderTransfers()
+        }
+        val transHead = LinearLayout(this)
+        transHead.orientation = LinearLayout.HORIZONTAL
+        transHead.gravity = Gravity.CENTER_VERTICAL
+        transHead.setPadding(0, Ui.dp(this, 18f), 0, Ui.dp(this, 4f))
+        transTitle.setPadding(0, 0, 0, 0)
+        transTitle.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        transHead.addView(transTitle)
+        transHead.addView(clearBtn)
+        root.addView(transHead)
+
+        transferBox = LinearLayout(this)
+        transferBox.orientation = LinearLayout.VERTICAL
+        root.addView(transferBox)
+
         val recvTitle = Ui.label(this, "已接收", 13f, Ui.TEXT, true)
         recvTitle.setPadding(0, Ui.dp(this, 18f), 0, Ui.dp(this, 6f))
         root.addView(recvTitle)
@@ -158,6 +180,7 @@ class LinkActivity : Activity() {
         }
 
         Link.onQueueChange = { refresh() }
+        Link.onTransferChange = { scheduleTransferRender() }
         Link.onQueueIdle = { ok, fail ->
             if (fail == 0 && ok > 0) toast("队列发送完成：$ok 个文件")
             else if (fail > 0) toast("队列发送结束：成功 $ok，失败 $fail")
@@ -172,6 +195,7 @@ class LinkActivity : Activity() {
 
         renderReceived()
         renderFound()
+        renderTransfers()
         refresh()
     }
 
@@ -347,6 +371,110 @@ class LinkActivity : Activity() {
         }
     }
 
+    private val transferRender = Runnable { renderTransfers() }
+
+    private fun scheduleTransferRender() {
+        handler.removeCallbacks(transferRender)
+        handler.postDelayed(transferRender, 250)
+    }
+
+    private fun renderTransfers() {
+        transferBox.removeAllViews()
+        val list = Link.transferList()
+        if (list.isEmpty()) {
+            transferBox.addView(Ui.muted(this, "还没有传输记录，推送或接收后这里会显示进度", 11.5f))
+            return
+        }
+
+        list.take(15).forEach { t ->
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.VERTICAL
+            row.setPadding(Ui.dp(this, 12f), Ui.dp(this, 9f), Ui.dp(this, 12f), Ui.dp(this, 9f))
+            row.background = Ui.rounded(Ui.CARD, 10f, this)
+            val lp = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+            )
+            lp.topMargin = Ui.dp(this, 6f)
+            row.layoutParams = lp
+
+            val line1 = LinearLayout(this)
+            line1.orientation = LinearLayout.HORIZONTAL
+            line1.gravity = Gravity.CENTER_VERTICAL
+
+            val isSend = t.dir == Link.Dir.SEND
+            val iconColor = when (t.state) {
+                Link.State.DONE -> Ui.OK
+                Link.State.FAILED -> Ui.BAD
+                Link.State.RUNNING -> Ui.ACCENT
+                else -> Ui.MUTED
+            }
+            val icon = Ui.label(this, if (isSend) "↑" else "↓", 13f, iconColor, true)
+            icon.setPadding(0, 0, Ui.dp(this, 6f), 0)
+            line1.addView(icon)
+
+            val name = Ui.label(this, t.name, 12.5f, Ui.TEXT, false)
+            name.maxLines = 1
+            name.ellipsize = TextUtils.TruncateAt.MIDDLE
+            name.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+            line1.addView(name)
+
+            val (statusText, statusColor) = when (t.state) {
+                Link.State.QUEUED -> "排队中" to Ui.MUTED
+                Link.State.RUNNING -> {
+                    val pct = if (t.size > 0) (t.progress * 100 / t.size).toInt() else 0
+                    "传输中 $pct%" to Ui.ACCENT
+                }
+                Link.State.DONE -> "完成" to Ui.OK
+                Link.State.FAILED -> "失败" to Ui.BAD
+            }
+            line1.addView(Ui.label(this, statusText, 11.5f, statusColor, true))
+            row.addView(line1)
+
+            val meta = buildString {
+                append(if (isSend) "发送" else "接收")
+                append(" · ")
+                if (t.size > 0) {
+                    append(Fs.humanSize(t.progress.coerceAtMost(t.size)))
+                    append(" / ")
+                    append(Fs.humanSize(t.size))
+                } else {
+                    append(Fs.humanSize(t.progress))
+                }
+                append("  ·  ")
+                append(Fs.date(t.startedAt))
+                val err = t.error
+                if (err != null && err.isNotEmpty()) {
+                    append("\n")
+                    append(err.take(80))
+                }
+            }
+            val metaTv = Ui.muted(this, meta, 10.5f)
+            metaTv.setPadding(0, Ui.dp(this, 3f), 0, 0)
+            metaTv.maxLines = 2
+            metaTv.ellipsize = TextUtils.TruncateAt.END
+            row.addView(metaTv)
+
+            if (t.state == Link.State.RUNNING || t.state == Link.State.QUEUED) {
+                val bar = Ui.bar(this)
+                val blp = LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Ui.dp(this, 3f)
+                )
+                blp.topMargin = Ui.dp(this, 6f)
+                bar.layoutParams = blp
+                bar.fraction = if (t.size > 0) t.progress.toFloat() / t.size.toFloat() else 0f
+                row.addView(bar)
+            }
+
+            transferBox.addView(row)
+        }
+
+        if (list.size > 15) {
+            val more = Ui.muted(this, "只显示最近 15 条", 10.5f)
+            more.setPadding(0, Ui.dp(this, 6f), 0, 0)
+            transferBox.addView(more)
+        }
+    }
+
     private fun renderReceived() {
         receivedBox.removeAllViews()
         if (received.isEmpty()) {
@@ -459,6 +587,9 @@ class LinkActivity : Activity() {
         super.onDestroy()
         Link.onReceive = null
         Link.onPeerChange = null
+        Link.onTransferChange = null
+        Link.onQueueChange = null
+        Link.onQueueIdle = null
         handler.removeCallbacksAndMessages(null)
     }
 

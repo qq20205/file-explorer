@@ -5,6 +5,7 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.Environment
 import android.os.Handler
+import android.os.SystemClock
 import android.os.Looper
 import java.io.BufferedInputStream
 import java.io.BufferedOutputStream
@@ -79,8 +80,29 @@ object Link {
     private var thread: Thread? = null
     private val pool = Executors.newFixedThreadPool(4)
 
+    // 传输记录
+    enum class Dir { SEND, RECV }
+    enum class State { QUEUED, RUNNING, DONE, FAILED }
+
+    class Transfer(
+        val id: Long,
+        val name: String,
+        val size: Long,
+        val dir: Dir,
+        val startedAt: Long,
+        @Volatile var state: State = State.QUEUED,
+        @Volatile var progress: Long = 0,
+        @Volatile var error: String? = null
+    )
+
+    private val transfers = ArrayList<Transfer>()
+    private val tLock = Any()
+    private var seq = 0L
+
+    var onTransferChange: (() -> Unit)? = null
+
     // 发送队列：加入后立刻返回，真正的传输在后台串行跑，界面不阻塞
-    private val queue = ConcurrentLinkedQueue<File>()
+    private val queue = ConcurrentLinkedQueue<Pair<File, Transfer>>()
     private val sender = Executors.newSingleThreadExecutor()
 
     @Volatile
@@ -112,7 +134,10 @@ object Link {
     }
 
     fun init(ctx: Context) {
-        if (appCtx == null) appCtx = ctx.applicationContext
+        if (appCtx == null) {
+            appCtx = ctx.applicationContext
+            loadPersisted()
+        }
     }
 
     fun deviceName(): String = (Build.MODEL ?: "Android 手机").trim()
@@ -246,7 +271,9 @@ object Link {
         if (!connected()) return 0
         val usable = files.filter { it.exists() && it.canRead() }
         if (usable.isEmpty()) return 0
-        queue.addAll(usable)
+        usable.forEach { f ->
+            queue.add(f to addTransfer(f.name, f.length(), Dir.SEND, State.QUEUED))
+        }
         queueRemaining = queue.size
         notifyQueue()
         sender.execute { drain() }
@@ -262,21 +289,109 @@ object Link {
 
     private fun drain() {
         while (true) {
-            val f = queue.poll() ?: break
+            val pair = queue.poll() ?: break
+            val f = pair.first
+            val rec = pair.second
+            rec.state = State.RUNNING
             queueCurrent = f.name
             queueRemaining = queue.size + 1
             notifyQueue()
-            val ok = try {
-                push(f).first
+            val result = try {
+                doPush(f, rec)
             } catch (e: Exception) {
-                false
+                false to (e.message ?: "发送失败")
             }
+            val ok = result.first
+            finishTransfer(rec, ok, if (ok) null else result.second)
             if (ok) queueDone++ else queueFailed++
             queueCurrent = null
             queueRemaining = queue.size
             notifyQueue()
         }
         main.post { onQueueIdle?.invoke(queueDone, queueFailed) }
+    }
+
+    // ---------------- 传输记录 ----------------
+
+    fun transferList(): List<Transfer> = synchronized(tLock) { ArrayList(transfers) }
+
+    fun clearTransfers() {
+        synchronized(tLock) { transfers.clear() }
+        persist()
+        notifyTransfer()
+    }
+
+    private fun addTransfer(name: String, size: Long, dir: Dir, state: State): Transfer {
+        val item = Transfer(++seq, name, size, dir, System.currentTimeMillis(), state)
+        synchronized(tLock) {
+            transfers.add(0, item)
+            while (transfers.size > 120) transfers.removeAt(transfers.size - 1)
+        }
+        notifyTransfer()
+        return item
+    }
+
+    private fun setProgress(item: Transfer, bytes: Long) {
+        item.progress = bytes
+        notifyTransfer()
+    }
+
+    private fun finishTransfer(item: Transfer, ok: Boolean, error: String?) {
+        item.state = if (ok) State.DONE else State.FAILED
+        if (ok && item.size > 0) item.progress = item.size
+        item.error = error
+        notifyTransfer()
+        persist()
+    }
+
+    private fun notifyTransfer() {
+        main.post { onTransferChange?.invoke() }
+    }
+
+    private fun persist() {
+        val ctx = appCtx ?: return
+        try {
+            val sp = ctx.getSharedPreferences("link_transfers", Context.MODE_PRIVATE)
+            val text = synchronized(tLock) {
+                transfers
+                    .filter { it.state == State.DONE || it.state == State.FAILED }
+                    .take(80)
+                    .joinToString("\n") { item ->
+                        listOf(
+                            item.id, item.dir.ordinal, item.state.ordinal, item.size,
+                            item.startedAt, item.name.replace("\n", " "),
+                            (item.error ?: "").replace("\n", " ")
+                        ).joinToString("\u001f")
+                    }
+            }
+            sp.edit().putString("list", text).apply()
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun loadPersisted() {
+        val ctx = appCtx ?: return
+        try {
+            val sp = ctx.getSharedPreferences("link_transfers", Context.MODE_PRIVATE)
+            val text = sp.getString("list", "") ?: ""
+            if (text.isEmpty()) return
+            val items = ArrayList<Transfer>()
+            text.split("\n").forEach { line ->
+                val f = line.split("\u001f")
+                if (f.size >= 7) {
+                    val id = f[0].toLongOrNull()
+                        ?: return@forEach
+                    val dir = if (f[1].toIntOrNull() == 1) Dir.RECV else Dir.SEND
+                    val state = if (f[2].toIntOrNull() == 3) State.FAILED else State.DONE
+                    val size = f[3].toLongOrNull() ?: 0L
+                    val time = f[4].toLongOrNull() ?: 0L
+                    items.add(Transfer(id, f[5], size, dir, time, state, size, f[6].ifEmpty { null }))
+                    if (id > seq) seq = id
+                }
+            }
+            synchronized(tLock) { transfers.addAll(items) }
+        } catch (e: Exception) {
+        }
     }
 
     private fun notifyQueue() {
@@ -373,15 +488,18 @@ object Link {
                 name = name.replace("/", "_").replace("\\", "_")
                 val dir = receiveDir()
                 val dst = Fs.unique(dir, name)
+                val rec = addTransfer(name, length, Dir.RECV, State.RUNNING)
 
                 FileOutputStream(dst).use { out ->
-                    copyLimited(input, out, length)
+                    copyLimited(input, out, length) { copied -> setProgress(rec, copied) }
                 }
                 if (!dst.exists() || dst.length() == 0L) {
                     dst.delete()
+                    finishTransfer(rec, false, "写入失败")
                     respond(output, 500, "写入失败")
                     return
                 }
+                finishTransfer(rec, true, null)
                 main.post { onReceive?.invoke(dst) }
                 respond(output, 200, "OK ${dst.name}")
             }
@@ -391,17 +509,32 @@ object Link {
         }
     }
 
-    private fun copyLimited(input: InputStream, out: OutputStream, length: Long) {
+    private fun copyLimited(
+        input: InputStream,
+        out: OutputStream,
+        length: Long,
+        onProgress: (Long) -> Unit = {}
+    ): Long {
         val buf = ByteArray(8192)
         var remaining = if (length > 0) length else Long.MAX_VALUE
+        var total = 0L
+        var lastTick = 0L
         while (remaining > 0) {
             val toRead = minOf(buf.size.toLong(), remaining).toInt()
             val n = input.read(buf, 0, toRead)
             if (n <= 0) break
             out.write(buf, 0, n)
+            total += n
             remaining -= n
+            val now = SystemClock.uptimeMillis()
+            if (now - lastTick > 120) {
+                lastTick = now
+                onProgress(total)
+            }
         }
         out.flush()
+        onProgress(total)
+        return total
     }
 
     private fun respond(out: OutputStream, code: Int, msg: String) {
@@ -558,6 +691,15 @@ object Link {
 
     /** 推一个文件给对方 */
     fun push(f: File): Pair<Boolean, String> {
+        if (!f.exists() || !f.canRead()) return false to "读不到这个文件：${f.name}"
+        if (!connected()) return false to "还没连上对方"
+        val rec = addTransfer(f.name, f.length(), Dir.SEND, State.RUNNING)
+        val r = doPush(f, rec)
+        finishTransfer(rec, r.first, if (r.first) null else r.second)
+        return r
+    }
+
+    private fun doPush(f: File, rec: Transfer): Pair<Boolean, String> {
         val ip = peerIp ?: return false to "还没连上对方"
         val port = if (peerPort > 0) peerPort else 9633
         val t = token ?: return false to "缺少连接码"
@@ -575,7 +717,21 @@ object Link {
 
             val out = BufferedOutputStream(conn.outputStream)
             f.inputStream().use { ins ->
-                ins.copyTo(out, 8192)
+                val buf = ByteArray(16 * 1024)
+                var sent = 0L
+                var lastTick = 0L
+                while (true) {
+                    val n = ins.read(buf)
+                    if (n <= 0) break
+                    out.write(buf, 0, n)
+                    sent += n
+                    val now = SystemClock.uptimeMillis()
+                    if (now - lastTick > 120) {
+                        lastTick = now
+                        setProgress(rec, sent)
+                    }
+                }
+                setProgress(rec, sent)
             }
             out.flush()
             out.close()
