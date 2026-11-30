@@ -115,9 +115,7 @@ class LinkActivity : Activity() {
         manual.setOnClickListener { joinDialog() }
         row3.addView(manual)
         val recv = Ui.button(this, "接收目录")
-        recv.setOnClickListener {
-            toast("接收目录：" + Link.receiveDir().absolutePath)
-        }
+        recv.setOnClickListener { receiveDirDialog() }
         row3.addView(recv)
         card.addView(row3)
 
@@ -285,6 +283,7 @@ class LinkActivity : Activity() {
                 detailText.text = "点「我当主机」生成连接码，或点「发现附近设备」自动找对方"
             }
 
+            val dirLine = "\n接收目录：${Link.receiveDirPath()}"
             val q = when {
                 Link.queueCurrent != null ->
                     "\n发送中：${Link.queueCurrent} · 队列还剩 ${Link.queueRemaining}"
@@ -293,8 +292,46 @@ class LinkActivity : Activity() {
                     "\n本次已发送 ${Link.queueDone} 个" + if (Link.queueFailed > 0) "，失败 ${Link.queueFailed} 个" else ""
                 else -> ""
             }
-            detailText.text = detailText.text.toString() + q
+            detailText.text = detailText.text.toString() + dirLine + q
         }
+    }
+
+    private fun receiveDirDialog() {
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(Ui.dp(this, 18f), Ui.dp(this, 8f), Ui.dp(this, 18f), 0)
+
+        val tip = Ui.muted(this, "收到的文件会保存到这里（目录需可写）", 11.5f)
+        box.addView(tip)
+
+        val input = EditText(this)
+        input.setText(Link.receiveDirPath())
+        input.setSingleLine(true)
+        val lp = LinearLayout.LayoutParams(
+            ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT
+        )
+        lp.topMargin = Ui.dp(this, 10f)
+        input.layoutParams = lp
+        box.addView(input)
+
+        AlertDialog.Builder(this)
+            .setTitle("互联接收目录")
+            .setView(box)
+            .setPositiveButton("保存") { _, _ ->
+                val path = input.text.toString().trim()
+                if (!Link.canUseDir(path)) {
+                    toast("这个目录不存在或不可写")
+                    return@setPositiveButton
+                }
+                Link.setReceiveDir(this, path)
+                toast("接收目录已设为 $path")
+            }
+            .setNeutralButton("恢复默认") { _, _ ->
+                Link.setReceiveDir(this, null)
+                toast("已恢复默认目录：${Link.receiveDirPath()}")
+            }
+            .setNegativeButton("取消", null)
+            .show()
     }
 
     private fun scan() {

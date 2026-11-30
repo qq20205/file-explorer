@@ -59,6 +59,9 @@ class LocalFilesProvider : ContentProvider() {
         val allowed = ArrayList<File>()
         allowed.add(Environment.getExternalStorageDirectory())
         context?.let { c ->
+            Fs.volumes(c).forEach { v -> allowed.add(v.root) }
+        }
+        context?.let { c ->
             allowed.add(c.cacheDir)
             allowed.add(c.filesDir)
             c.getExternalFilesDir(null)?.let { allowed.add(it) }

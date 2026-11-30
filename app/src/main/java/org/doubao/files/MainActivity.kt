@@ -35,6 +35,8 @@ import java.util.Locale
 class MainActivity : Activity() {
 
     private var currentDir: File = Fs.EXTERNAL_ROOT
+    private var volumeRoot: File = Fs.EXTERNAL_ROOT
+    private var volumeLabel: String = "内部存储"
     private var searchKey: String? = null
     private var filterExt: String? = null
     private var rootMode = false
@@ -164,8 +166,8 @@ class MainActivity : Activity() {
         }
 
         lastGranted = hasStorage()
-        openDir(Fs.EXTERNAL_ROOT)
-        activeTab = "内部存储"
+        openDir(volumeRoot)
+        activeTab = volumeLabel
         rebuildTabs()
     }
 
@@ -302,7 +304,7 @@ class MainActivity : Activity() {
         row.setPadding(Ui.dp(this, 8f), 0, Ui.dp(this, 8f), 0)
 
         val tabs = ArrayList<Pair<String, () -> Unit>>()
-        tabs.add("内部存储" to { openDir(Fs.EXTERNAL_ROOT) })
+        tabs.add(volumeLabel to { openDir(volumeRoot) })
         tabs.add("图片" to { openMedia(MediaIndex.IMAGE) })
         tabs.add("视频" to { openMedia(MediaIndex.VIDEO) })
         tabs.add("音频" to { openMedia(MediaIndex.AUDIO) })
@@ -354,7 +356,7 @@ class MainActivity : Activity() {
             searchKey != null -> "搜索：${searchKey}"
             mediaKind != null -> MediaIndex.label(mediaKind!!)
             rootMode -> currentDir.name.ifEmpty { "/" }
-            Fs.canonical(currentDir) == Fs.canonical(Fs.EXTERNAL_ROOT) -> "内部存储"
+            Fs.canonical(currentDir) == Fs.canonical(volumeRoot) -> volumeLabel
             else -> currentDir.name.ifEmpty { "文件管家" }
         }
         subtitleText.text = buildString {
@@ -371,7 +373,7 @@ class MainActivity : Activity() {
         crumbBox.removeAllViews()
         val parts = ArrayList<Pair<String, File>>()
 
-        val rootPath = Fs.canonical(Fs.EXTERNAL_ROOT)
+        val rootPath = Fs.canonical(volumeRoot)
         val cur = Fs.canonical(currentDir)
 
         if (rootMode) {
@@ -382,10 +384,10 @@ class MainActivity : Activity() {
                 parts.add(seg to acc)
             }
         } else if (cur == rootPath) {
-            parts.add("内部存储" to Fs.EXTERNAL_ROOT)
+            parts.add(volumeLabel to volumeRoot)
         } else if (cur.startsWith(rootPath)) {
-            parts.add("内部存储" to Fs.EXTERNAL_ROOT)
-            var acc = Fs.EXTERNAL_ROOT
+            parts.add(volumeLabel to volumeRoot)
+            var acc = volumeRoot
             cur.substring(rootPath.length).trim('/').split('/').filter { it.isNotEmpty() }.forEach { seg ->
                 acc = File(acc, seg)
                 parts.add(seg to acc)
@@ -431,7 +433,7 @@ class MainActivity : Activity() {
 
         var freeSum = 0L
         var totalSum = 0L
-        listOf(Environment.getDataDirectory(), Fs.EXTERNAL_ROOT).forEach { dir ->
+        listOf(volumeRoot).forEach { dir ->
             try {
                 val st = StatFs(dir.absolutePath)
                 freeSum += st.availableBlocksLong * st.blockSizeLong
@@ -467,7 +469,7 @@ class MainActivity : Activity() {
         if (!storageExpanded) return
 
         addStorageRow("内部存储", Environment.getDataDirectory())
-        addStorageRow("外置存储", Fs.EXTERNAL_ROOT)
+        addStorageRow(volumeLabel, volumeRoot)
 
         val rootRow = LinearLayout(this)
         rootRow.orientation = LinearLayout.HORIZONTAL
@@ -565,13 +567,63 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun switchVolume() {
+        val vols = Fs.volumes(this)
+        if (vols.size <= 1) {
+            toast("只检测到一个存储卷（没有插入 SD 卡）")
+            return
+        }
+        val labels = vols.map { v ->
+            val desc = try {
+                val st = StatFs(v.root.absolutePath)
+                "  ·  可用 " + Fs.humanSize(st.availableBlocksLong * st.blockSizeLong)
+            } catch (e: Exception) {
+                ""
+            }
+            "${v.label}  ${v.root.absolutePath}$desc"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("选择存储卷")
+            .setItems(labels) { _, which ->
+                val v = vols[which]
+                volumeRoot = v.root
+                volumeLabel = v.label
+                savePrefs()
+                exitSelection()
+                activeTab = v.label
+                openDir(v.root)
+                rebuildTabs()
+                toast("已切换到 " + v.label)
+            }
+            .show()
+    }
+
+    private fun setAsReceiveDir() {
+        val path = currentDir.absolutePath
+        if (!currentDir.canWrite()) {
+            toast("当前目录不可写，换一个目录再试")
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("设为互联接收目录")
+            .setMessage("把收到的文件存到：\n$path")
+            .setPositiveButton("确定") { _, _ ->
+                Link.setReceiveDir(this, path)
+                toast("接收目录已设为 $path")
+            }
+            .setNegativeButton("取消", null)
+            .show()
+    }
+
     private fun showMainMenu() {
         val items = ArrayList<String>()
         items.add("已安装应用")
         items.add("当前位置信息")
         items.add("打开方式设置")
         items.add("隐藏文件：" + if (showHidden) "显示中" else "已隐藏")
+        items.add("切换存储卷（当前：$volumeLabel）")
         items.add("下载目录")
+        items.add("设为互联接收目录")
         items.add(if (rootGranted == true) "root 目录（/data、/system）" else "获取 root 权限")
         AlertDialog.Builder(this)
             .setTitle("更多")
@@ -586,8 +638,10 @@ class MainActivity : Activity() {
                         refresh()
                         updateChrome()
                     }
-                    4 -> openFirstExisting("Download", "Downloads")
-                    5 -> if (rootGranted == true) {
+                    4 -> switchVolume()
+                    5 -> openFirstExisting("Download", "Downloads")
+                    6 -> setAsReceiveDir()
+                    7 -> if (rootGranted == true) {
                         AlertDialog.Builder(this)
                             .setTitle("root 目录")
                             .setItems(arrayOf("/data", "/system", "/data/app")) { _, i ->
@@ -603,7 +657,7 @@ class MainActivity : Activity() {
     // ---------------- 导航 ----------------
 
     private fun openDir(dir: File) {
-        val isRootPath = !Fs.isInside(Fs.EXTERNAL_ROOT, dir)
+        val isRootPath = !Fs.isInside(volumeRoot, dir)
         if (isRootPath) {
             // 系统目录只能靠 root shell 读
             if (rootGranted != true) {
@@ -635,12 +689,12 @@ class MainActivity : Activity() {
     private fun goUp() {
         if (mediaKind != null) {
             mediaKind = null
-            openDir(Fs.EXTERNAL_ROOT)
+            openDir(volumeRoot)
             return
         }
         if (filterExt != null) {
             filterExt = null
-            openDir(Fs.EXTERNAL_ROOT)
+            openDir(volumeRoot)
             return
         }
         if (searchKey != null) {
@@ -656,14 +710,14 @@ class MainActivity : Activity() {
         if (rootMode) {
             if (currentDir.absolutePath == "/") {
                 rootMode = false
-                openDir(Fs.EXTERNAL_ROOT)
+                openDir(volumeRoot)
             } else {
                 openDir(currentDir.parentFile ?: java.io.File("/"))
             }
             return
         }
-        if (Fs.isInside(Fs.EXTERNAL_ROOT, currentDir) && Fs.canonical(currentDir) != Fs.canonical(Fs.EXTERNAL_ROOT)) {
-            openDir(currentDir.parentFile ?: Fs.EXTERNAL_ROOT)
+        if (Fs.isInside(volumeRoot, currentDir) && Fs.canonical(currentDir) != Fs.canonical(volumeRoot)) {
+            openDir(currentDir.parentFile ?: volumeRoot)
         } else {
             finish()
         }
@@ -671,8 +725,8 @@ class MainActivity : Activity() {
 
     override fun onBackPressed() {
         if (mediaKind != null || rootMode || filterExt != null || searchKey != null || selectionMode ||
-            (Fs.isInside(Fs.EXTERNAL_ROOT, currentDir) &&
-                Fs.canonical(currentDir) != Fs.canonical(Fs.EXTERNAL_ROOT))
+            (Fs.isInside(volumeRoot, currentDir) &&
+                Fs.canonical(currentDir) != Fs.canonical(volumeRoot))
         ) {
             goUp()
         } else {
@@ -1329,14 +1383,14 @@ class MainActivity : Activity() {
 
     private fun openFirstExisting(vararg names: String) {
         for (n in names) {
-            val f = File(Fs.EXTERNAL_ROOT, n)
+            val f = File(volumeRoot, n)
             if (f.exists() && f.isDirectory) {
                 openDir(f)
                 return
             }
         }
         toast("本机没有 " + names.joinToString("/") + " 目录")
-        openDir(Fs.EXTERNAL_ROOT)
+        openDir(volumeRoot)
     }
 
     private fun filterLabel(): String = when (filterExt) {
@@ -1350,7 +1404,7 @@ class MainActivity : Activity() {
     private fun openMedia(kind: String) {
         rootMode = false
         mediaKind = kind
-        currentDir = Fs.EXTERNAL_ROOT
+        currentDir = volumeRoot
         searchKey = null
         filterExt = null
         exitSelection()
@@ -1362,7 +1416,7 @@ class MainActivity : Activity() {
     private fun filterByExt(ext: String) {
         rootMode = false
         mediaKind = null
-        currentDir = Fs.EXTERNAL_ROOT
+        currentDir = volumeRoot
         searchKey = null
         filterExt = ext
         exitSelection()
@@ -1383,6 +1437,14 @@ class MainActivity : Activity() {
         showHidden = sp.getBoolean("hidden", false)
         sortKey = sp.getInt("sort", SortKey.NAME)
         sortAsc = sp.getBoolean("asc", true)
+        val savedVolume = sp.getString("volume", null)
+        if (savedVolume != null) {
+            val v = Fs.volumes(this).firstOrNull { Fs.canonical(it.root) == Fs.canonical(File(savedVolume)) }
+            if (v != null) {
+                volumeRoot = v.root
+                volumeLabel = v.label
+            }
+        }
     }
 
     private fun saveRootPref(granted: Boolean) {
@@ -1396,6 +1458,7 @@ class MainActivity : Activity() {
             .putBoolean("hidden", showHidden)
             .putInt("sort", sortKey)
             .putBoolean("asc", sortAsc)
+            .putString("volume", volumeRoot.absolutePath)
             .apply()
     }
 

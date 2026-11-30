@@ -127,10 +127,40 @@ object Link {
 
     fun connected(): Boolean = peerIp != null && peerPort > 0 && token != null
 
+    private var customReceive: String? = null
+
+    /** 接收目录：可在设置里自定义，默认 /sdcard/FileLink */
     fun receiveDir(): File {
-        val dir = File(Environment.getExternalStorageDirectory(), RECEIVE_DIR)
+        val pref = customReceive
+            ?: appCtx?.getSharedPreferences("link_prefs", Context.MODE_PRIVATE)?.getString("dir", null)
+        val dir = if (!pref.isNullOrEmpty()) File(pref)
+        else File(Environment.getExternalStorageDirectory(), RECEIVE_DIR)
         if (!dir.exists()) dir.mkdirs()
         return dir
+    }
+
+    fun receiveDirPath(): String = receiveDir().absolutePath
+
+    fun setReceiveDir(ctx: Context, path: String?) {
+        val sp = ctx.getSharedPreferences("link_prefs", Context.MODE_PRIVATE)
+        if (path.isNullOrEmpty()) {
+            customReceive = null
+            sp.edit().remove("dir").apply()
+        } else {
+            val f = File(path.trim())
+            if (!f.exists()) f.mkdirs()
+            if (!f.isDirectory || !f.canWrite()) {
+                return
+            }
+            customReceive = f.absolutePath
+            sp.edit().putString("dir", f.absolutePath).apply()
+        }
+        notifyTransfer()
+    }
+
+    fun canUseDir(path: String): Boolean {
+        val f = File(path.trim())
+        return f.isDirectory && f.canWrite()
     }
 
     fun init(ctx: Context) {

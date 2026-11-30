@@ -1,5 +1,6 @@
 package org.doubao.files
 
+import android.content.Context
 import android.webkit.MimeTypeMap
 import java.io.File
 import java.text.SimpleDateFormat
@@ -26,6 +27,41 @@ object Fs {
 
     val EXTERNAL_ROOT: File
         get() = android.os.Environment.getExternalStorageDirectory()
+
+    data class Volume(val label: String, val root: File, val removable: Boolean)
+
+    /** 所有可访问的存储卷：内部存储 + 可移动 SD 卡（多卷） */
+    fun volumes(ctx: Context): List<Volume> {
+        val out = ArrayList<Volume>()
+        val primary = EXTERNAL_ROOT
+        out.add(Volume("内部存储", primary, false))
+        val seen = HashSet<String>()
+        seen.add(canonical(primary))
+        try {
+            ctx.getExternalFilesDirs(null).forEach { dir ->
+                if (dir == null) return@forEach
+                var p = dir.absolutePath
+                val idx = p.indexOf("/Android/")
+                if (idx > 0) p = p.substring(0, idx)
+                val f = File(p)
+                if (!f.exists()) return@forEach
+                val c = canonical(f)
+                if (c in seen) return@forEach
+                // 内部存储的分区（emulated/1、emulated/2）不算独立卷
+                if (p.startsWith("/storage/emulated/") && !p.startsWith("/storage/emulated/0")) return@forEach
+                seen.add(c)
+                out.add(Volume("SD 卡", f, true))
+            }
+        } catch (e: Exception) {
+        }
+        return out
+    }
+
+    fun volumeRootLabel(root: File): String {
+        val p = canonical(root)
+        if (p == canonical(EXTERNAL_ROOT)) return "内部存储"
+        return "SD 卡"
+    }
 
     fun humanSize(bytes: Long): String = when {
         bytes >= 1L shl 30 -> String.format(Locale.US, "%.2f GB", bytes / 1024.0 / 1024 / 1024)
