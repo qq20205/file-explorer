@@ -37,6 +37,7 @@ class MainActivity : Activity() {
     private var currentDir: File = Fs.EXTERNAL_ROOT
     private var searchKey: String? = null
     private var filterExt: String? = null
+    private var rootMode = false
 
     private lateinit var titleText: TextView
     private lateinit var crumbBox: LinearLayout
@@ -47,6 +48,7 @@ class MainActivity : Activity() {
     private lateinit var listView: ListView
     private lateinit var emptyText: TextView
     private lateinit var toolbar: HorizontalScrollView
+    private lateinit var tabsHost: LinearLayout
 
     private lateinit var adapter: FileAdapter
 
@@ -81,7 +83,10 @@ class MainActivity : Activity() {
         root.addView(buildTopBar())
         root.addView(buildBanner())
         root.addView(buildStorageCard())
-        root.addView(buildTabs())
+        tabsHost = LinearLayout(this)
+        tabsHost.orientation = LinearLayout.VERTICAL
+        tabsHost.addView(buildTabs())
+        root.addView(tabsHost)
 
         val content = FrameLayout(this)
         content.layoutParams = LinearLayout.LayoutParams(
@@ -227,35 +232,52 @@ class MainActivity : Activity() {
         return storageBox
     }
 
+    private lateinit var tabsScroll: HorizontalScrollView
+
     private fun buildTabs(): HorizontalScrollView {
         val scroll = HorizontalScrollView(this)
         scroll.isHorizontalScrollBarEnabled = false
+        tabsScroll = scroll
+
         val row = LinearLayout(this)
         row.orientation = LinearLayout.HORIZONTAL
         row.setPadding(Ui.dp(this, 12f), Ui.dp(this, 8f), Ui.dp(this, 12f), Ui.dp(this, 4f))
 
-        data class Tab(val label: String, val action: () -> Unit)
+        val tabs = ArrayList<Pair<String, () -> Unit>>()
+        tabs.add("内部存储" to { openDir(Fs.EXTERNAL_ROOT) })
+        tabs.add("图片" to { openFirstExisting("Pictures", "DCIM") })
+        tabs.add("视频" to { openFirstExisting("Movies", "DCIM") })
+        tabs.add("音频" to { openFirstExisting("Music", "Notifications") })
+        tabs.add("文档" to { openFirstExisting("Documents", "Download") })
+        tabs.add("下载" to { openFirstExisting("Download", "Downloads") })
+        tabs.add("安装包" to { filterByExt("apk") })
+        tabs.add("压缩包" to { filterByExt("zip") })
+        tabs.add("应用目录" to { openDir(appPrivateDir()) })
 
-        val tabs = listOf(
-            Tab("内部存储") { openDir(Fs.EXTERNAL_ROOT) },
-            Tab("图片") { openFirstExisting("Pictures", "DCIM") },
-            Tab("视频") { openFirstExisting("Movies", "DCIM") },
-            Tab("音频") { openFirstExisting("Music", "Notifications") },
-            Tab("文档") { openFirstExisting("Documents", "Download") },
-            Tab("下载") { openFirstExisting("Download", "Downloads") },
-            Tab("安装包") { filterByExt("apk") },
-            Tab("压缩包") { filterByExt("zip") },
-            Tab("应用目录") { openDir(appPrivateDir()) }
-        )
+        // root 拿到之后才出现：真正能进 /data 这类普通 App 拿不到的目录
+        if (rootGranted == true) {
+            tabs.add("🔓 /data" to { openDir(java.io.File("/data")) })
+            tabs.add("🔓 /system" to { openDir(java.io.File("/system")) })
+            tabs.add("🔓 /data/app" to { openDir(java.io.File("/data/app")) })
+        } else {
+            tabs.add("解锁 root 目录 →" to { rootDialog() })
+        }
 
-        tabs.forEach { tab ->
-            val chip = Ui.chip(this, tab.label)
-            chip.setOnClickListener { tab.action() }
+        tabs.forEach { (label, action) ->
+            val chip = Ui.chip(this, label)
+            chip.setOnClickListener { action() }
             row.addView(chip)
         }
 
         scroll.addView(row)
         return scroll
+    }
+
+    private fun rebuildTabs() {
+        val idx = tabsHost.indexOfChild(tabsScroll)
+        if (idx >= 0) tabsHost.removeView(tabsScroll)
+        val fresh = buildTabs()
+        if (idx >= 0) tabsHost.addView(fresh, idx) else tabsHost.addView(fresh)
     }
 
     // ---------------- 状态刷新 ----------------
@@ -273,6 +295,7 @@ class MainActivity : Activity() {
             selectionMode -> "已选择 ${selected.size} 项"
             filterExt != null -> filterLabel() + " · 共 ${adapter.items.size} 项"
             searchKey != null -> "搜索：${searchKey}"
+            rootMode -> currentDir.absolutePath
             else -> "文件管家"
         }
     }
@@ -284,7 +307,15 @@ class MainActivity : Activity() {
         val rootPath = Fs.canonical(Fs.EXTERNAL_ROOT)
         val cur = Fs.canonical(currentDir)
 
-        if (cur == rootPath) {
+        if (rootMode) {
+            // root 目录：从 / 开始逐段列
+            parts.add("/" to File("/"))
+            var acc = File("/")
+            cur.trim('/').split('/').filter { it.isNotEmpty() }.forEach { seg ->
+                acc = File(acc, seg)
+                parts.add(seg to acc)
+            }
+        } else if (cur == rootPath) {
             parts.add("内部存储" to Fs.EXTERNAL_ROOT)
         } else if (cur.startsWith(rootPath)) {
             parts.add("内部存储" to Fs.EXTERNAL_ROOT)
@@ -454,12 +485,23 @@ class MainActivity : Activity() {
     // ---------------- 导航 ----------------
 
     private fun openDir(dir: File) {
-        if (!dir.exists() || !dir.isDirectory) {
-            toast("目录不存在或不可访问")
-            return
-        }
-        if (!dir.canRead()) {
-            toast("没有读取该目录的权限，可能需要在系统设置里授予全部文件访问")
+        val isRootPath = !Fs.isInside(Fs.EXTERNAL_ROOT, dir)
+        if (isRootPath) {
+            // 系统目录只能靠 root shell 读
+            if (rootGranted != true) {
+                rootDialog()
+                return
+            }
+            rootMode = true
+        } else {
+            rootMode = false
+            if (!dir.exists() || !dir.isDirectory) {
+                toast("目录不存在或不可访问")
+                return
+            }
+            if (!dir.canRead()) {
+                toast("没有读取该目录的权限，可能需要在系统设置里授予全部文件访问")
+            }
         }
         currentDir = dir
         searchKey = null
@@ -486,6 +528,15 @@ class MainActivity : Activity() {
             exitSelection()
             return
         }
+        if (rootMode) {
+            if (currentDir.absolutePath == "/") {
+                rootMode = false
+                openDir(Fs.EXTERNAL_ROOT)
+            } else {
+                openDir(currentDir.parentFile ?: java.io.File("/"))
+            }
+            return
+        }
         if (Fs.isInside(Fs.EXTERNAL_ROOT, currentDir) && Fs.canonical(currentDir) != Fs.canonical(Fs.EXTERNAL_ROOT)) {
             openDir(currentDir.parentFile ?: Fs.EXTERNAL_ROOT)
         } else {
@@ -494,7 +545,7 @@ class MainActivity : Activity() {
     }
 
     override fun onBackPressed() {
-        if (filterExt != null || searchKey != null || selectionMode ||
+        if (rootMode || filterExt != null || searchKey != null || selectionMode ||
             (Fs.isInside(Fs.EXTERNAL_ROOT, currentDir) &&
                 Fs.canonical(currentDir) != Fs.canonical(Fs.EXTERNAL_ROOT))
         ) {
@@ -513,8 +564,20 @@ class MainActivity : Activity() {
         val sKey = sortKey
         val asc = sortAsc
 
+        val inRoot = rootMode
+
         Task.run({
             when {
+                inRoot && key != null -> {
+                    val r = RootShell.search(dir.absolutePath, key, 300)
+                        ?: throw IllegalStateException("root 不可用：请先点「Root 权限」申请授权")
+                    Fs.applySort(r, sKey, asc)
+                }
+                inRoot -> {
+                    val r = RootShell.ls(dir.absolutePath)
+                        ?: throw IllegalStateException("读取失败：root 授权失效或该目录不可访问")
+                    Fs.applySort(r, sKey, asc)
+                }
                 fext != null -> Fs.applySort(
                     Fs.findByExt(dir, listOf(fext), 800).map { Fs.item(it) },
                     sKey, asc
@@ -578,8 +641,35 @@ class MainActivity : Activity() {
     private fun openItem(item: FileItem) {
         if (item.isDir) {
             openDir(item.file)
+        } else if (rootMode) {
+            stageAndOpen(item.file)
         } else {
             openFile(item.file)
+        }
+    }
+
+    /**
+     * /data 下的文件对普通进程不可读（连 File 都打不开），
+     * 先用 root 复制到 App 缓存，再把缓存文件交给播放器/其他应用。
+     */
+    private fun stageAndOpen(f: File) {
+        val dlg = ProgressDialog(this)
+        dlg.setMessage("正在用 root 准备文件…")
+        dlg.setCancelable(false)
+        try {
+            dlg.show()
+        } catch (e: Exception) {
+        }
+        Task.run({
+            RootShell.stage(f.absolutePath, File(cacheDir, "staged"), f.name)
+                ?: throw IllegalStateException("复制失败：root 不可用或该文件不可读")
+        }) { r ->
+            try {
+                dlg.dismiss()
+            } catch (e: Exception) {
+            }
+            r.onSuccess { staged -> openFile(staged) }
+            r.onFailure { e -> toast(e.message ?: "准备失败") }
         }
     }
 
@@ -589,7 +679,7 @@ class MainActivity : Activity() {
         // 有记忆就直接用，记住的应用被卸载会在 remembered 里自动失效
         val saved = AppPicker.remembered(this, ext)
         if (saved != null) {
-            AppPicker.open(this, saved, AppPicker.baseIntent(this, f))
+            AppPicker.open(this, saved, f)
             return
         }
 
@@ -601,7 +691,7 @@ class MainActivity : Activity() {
 
         AppPicker.showChooser(this, f, handlers) { h, remember ->
             if (remember) AppPicker.remember(this, ext, h)
-            AppPicker.open(this, h, AppPicker.baseIntent(this, f))
+            AppPicker.open(this, h, f)
         }
     }
 
@@ -624,6 +714,15 @@ class MainActivity : Activity() {
         inputDialog("新建文件夹", "", "文件夹名称") { name ->
             if (name.isBlank()) return@inputDialog
             val f = File(currentDir, name.trim())
+            if (rootMode) {
+                if (RootShell.mkdir(f.absolutePath)) {
+                    toast("已创建 ${f.name}")
+                    refresh()
+                } else {
+                    toast("创建失败")
+                }
+                return@inputDialog
+            }
             if (f.exists()) {
                 toast("已存在同名文件或文件夹")
                 return@inputDialog
@@ -642,6 +741,16 @@ class MainActivity : Activity() {
         inputDialog("重命名", f.name, "新名称") { name ->
             if (name.isBlank() || name.trim() == f.name) return@inputDialog
             val target = File(f.parentFile, name.trim())
+            if (rootMode) {
+                if (RootShell.rename(f.absolutePath, target.absolutePath)) {
+                    toast("已重命名")
+                    exitSelection()
+                    refresh()
+                } else {
+                    toast("重命名失败")
+                }
+                return@inputDialog
+            }
             if (target.exists()) {
                 toast("目标名称已存在")
                 return@inputDialog
@@ -667,7 +776,10 @@ class MainActivity : Activity() {
                 runTask("正在删除…") {
                     var ok = 0
                     var fail = 0
-                    targets.forEach { if (Fs.deleteRecursive(it)) ok++ else fail++ }
+                    targets.forEach {
+                        val done = if (rootMode) RootShell.delete(it.absolutePath) else Fs.deleteRecursive(it)
+                        if (done) ok++ else fail++
+                    }
                     if (fail == 0) "已删除 $ok 项" else "删除完成 $ok 项，失败 $fail 项"
                 }
                 exitSelection()
@@ -681,12 +793,25 @@ class MainActivity : Activity() {
         val mode = clipboardMode
         val srcs = clipboard.toList()
 
+        val inRoot = rootMode
+
         runTask(if (mode == CLIP_CUT) "正在移动…" else "正在复制…") {
             var ok = 0
             var fail = 0
             srcs.forEach { src ->
                 if (Fs.isInside(src, dest)) {
                     fail++
+                    return@forEach
+                }
+                if (inRoot) {
+                    // 目标是 root 目录：统一走 su 的 cp/mv
+                    val targetPath = dest.absolutePath.trimEnd('/') + "/" + src.name
+                    val done = if (mode == CLIP_CUT) {
+                        RootShell.rename(src.absolutePath, targetPath)
+                    } else {
+                        RootShell.copyTo(src.absolutePath, targetPath)
+                    }
+                    if (done) ok++ else fail++
                     return@forEach
                 }
                 if (mode == CLIP_CUT) {
@@ -736,6 +861,10 @@ class MainActivity : Activity() {
 
     private fun compressSelected() {
         if (selected.isEmpty()) return
+        if (rootMode) {
+            toast("系统目录暂不支持压缩，先复制到内部存储再操作")
+            return
+        }
         val srcs = selected.toList()
         val out = Fs.unique(currentDir, (srcs.firstOrNull()?.name ?: "archive") + ".zip")
         runTask("正在压缩…") {
@@ -747,6 +876,10 @@ class MainActivity : Activity() {
 
     private fun extractSelected() {
         val zip = selected.firstOrNull() ?: return
+        if (rootMode) {
+            toast("系统目录暂不支持解压，先复制到内部存储再操作")
+            return
+        }
         if (Fs.ext(zip.name) != "zip") {
             toast("请选择一个 .zip 文件")
             return
@@ -827,7 +960,7 @@ class MainActivity : Activity() {
                     "注意：Shizuku 给的是 shell 权限，不是 root，用它申请不到 root（检测会告诉你原因）。\n\n" +
                     "手机已 root（Magisk / KernelSU / SuperSU / APatch）时，系统会弹授权框，请在框里允许「文件管家」。\n" +
                     "没 root 的机器装不出 root，检测会直接说明原因（没有 su 程序 / 被拒绝 / 超时）。\n\n" +
-                    "本 App 只做检测与报告，不会用 root 去改系统文件。"
+                    "拿到之后顶部会多出 /data、/system、/data/app 三个目录入口，可以直接浏览系统目录；文件会先复制到缓存再交给播放器或其他应用打开。"
             )
             .setNegativeButton("取消", null)
             .setPositiveButton("申请") { _, _ -> doRoot() }
@@ -850,6 +983,9 @@ class MainActivity : Activity() {
             }
             r.onSuccess { res ->
                 rootGranted = res.granted
+                RootShell.granted = res.granted
+                saveRootPref(res.granted)
+                rebuildTabs()
                 val body = buildString {
                     append(res.message)
                     append("\n\nsu：").append(res.brand)
@@ -1037,6 +1173,7 @@ class MainActivity : Activity() {
 
     /** 按扩展名筛选整个外部存储，结果同样走排序 */
     private fun filterByExt(ext: String) {
+        rootMode = false
         currentDir = Fs.EXTERNAL_ROOT
         searchKey = null
         filterExt = ext
@@ -1052,9 +1189,18 @@ class MainActivity : Activity() {
 
     private fun loadPrefs() {
         val sp = getSharedPreferences("file_explorer", Context.MODE_PRIVATE)
+        // root 只记「上次拿到过」，真正用之前每条命令都会再走 su，失效会报错
+        rootGranted = if (sp.getBoolean("root", false)) true else null
+        RootShell.granted = rootGranted == true
         showHidden = sp.getBoolean("hidden", false)
         sortKey = sp.getInt("sort", SortKey.NAME)
         sortAsc = sp.getBoolean("asc", true)
+    }
+
+    private fun saveRootPref(granted: Boolean) {
+        getSharedPreferences("file_explorer", Context.MODE_PRIVATE).edit()
+            .putBoolean("root", granted)
+            .apply()
     }
 
     private fun savePrefs() {

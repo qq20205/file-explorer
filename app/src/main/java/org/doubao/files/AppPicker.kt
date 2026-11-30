@@ -34,6 +34,14 @@ object AppPicker {
 
     private const val PREFS = "open_with"
 
+    /** 内置播放器的特殊包名 */
+    const val BUILTIN = ":builtin"
+
+    fun isMedia(name: String): Boolean {
+        val m = Fs.mime(name)
+        return m.startsWith("audio/") || m.startsWith("video/")
+    }
+
     fun mimeOf(f: File): String =
         if (Fs.ext(f.name) == "apk") "application/vnd.android.package-archive" else Fs.mime(f.name)
 
@@ -47,6 +55,8 @@ object AppPicker {
     /** 系统默认项 + 所有能处理的应用 */
     fun handlers(ctx: Context, f: File): List<Handler> {
         val out = ArrayList<Handler>()
+        // 音视频第一项给「本 App 自带播放器」
+        if (isMedia(f.name)) out.add(Handler("文件管家内置播放器", BUILTIN, null, null))
         out.add(Handler("交给系统默认处理", null))
 
         val pm = ctx.packageManager
@@ -84,7 +94,14 @@ object AppPicker {
         return out
     }
 
-    fun open(ctx: Context, h: Handler, base: Intent) {
+    fun open(ctx: Context, h: Handler, f: File) {
+        if (h.pkg == BUILTIN) {
+            ctx.startActivity(
+                PlayerActivity.intentFor(ctx, f).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            return
+        }
+        val base = baseIntent(ctx, f)
         val intent = Intent(base)
         if (h.pkg != null) {
             if (h.cls != null) {
@@ -113,6 +130,10 @@ object AppPicker {
 
     fun remember(ctx: Context, ext: String, h: Handler) {
         if (ext.isEmpty() || h.pkg == null) return
+        if (h.pkg == BUILTIN) {
+            // 内置播放器本身就是本 App，记不记都只会打开它，不写记忆
+            return
+        }
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString(ext, h.pkg + "/" + (h.cls ?: ""))
             .apply()
@@ -135,6 +156,7 @@ object AppPicker {
     fun remembered(ctx: Context, ext: String, label: String = ""): Handler? {
         if (ext.isEmpty()) return null
         val v = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString(ext, null) ?: return null
+        if (v == BUILTIN) return Handler("文件管家内置播放器", BUILTIN, null, null)
         val parts = v.split("/")
         if (parts.size != 2) return null
         val pkg = parts[0]
@@ -209,14 +231,18 @@ object AppPicker {
             box.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
 
             val name = TextView(ctx)
-            name.text = if (index == 0) "系统默认" else h.label
+            name.text = if (h.pkg == null) "系统默认" else h.label
             name.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13.5f)
-            name.setTextColor(Color.parseColor(if (index == 0) Ui.MUTED else Ui.TEXT))
+            name.setTextColor(Color.parseColor(if (h.pkg == null) Ui.MUTED else Ui.TEXT))
             name.maxLines = 1
             box.addView(name)
 
             val sub = TextView(ctx)
-            sub.text = if (index == 0) "让 Android 自己决定，本 App 不做记忆" else (h.pkg ?: "")
+            sub.text = when {
+                h.pkg == null -> "让 Android 自己决定，本 App 不做记忆"
+                h.pkg == BUILTIN -> "本 App 自带播放器，不跳出应用"
+                else -> h.pkg ?: ""
+            }
             sub.setTextSize(TypedValue.COMPLEX_UNIT_SP, 10.5f)
             sub.setTextColor(Color.parseColor(Ui.MUTED))
             sub.maxLines = 1

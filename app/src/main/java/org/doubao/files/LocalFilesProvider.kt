@@ -44,10 +44,27 @@ class LocalFilesProvider : ContentProvider() {
     ): Int = 0
 
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor {
-        val rel = uri.pathSegments.drop(1).joinToString("/")
-        val root = Environment.getExternalStorageDirectory()
-        val target = File(root, rel)
-        if (!Fs.isInside(root, target)) throw FileNotFoundException("路径不合法：$rel")
+        val segs = uri.pathSegments
+        if (segs.size < 2) throw FileNotFoundException("路径不合法：$uri")
+        val kind = segs[0]
+        val rel = segs.drop(1).joinToString("/")
+
+        val target = when (kind) {
+            "ext" -> File(Environment.getExternalStorageDirectory(), rel)
+            "abs" -> File("/" + rel)
+            else -> throw FileNotFoundException("未知路径类型：$kind")
+        }
+
+        // 只允许外部存储 / 应用自己的 cache、files 目录，避免被第三方构造越界路径
+        val allowed = ArrayList<File>()
+        allowed.add(Environment.getExternalStorageDirectory())
+        context?.let { c ->
+            allowed.add(c.cacheDir)
+            allowed.add(c.filesDir)
+            c.getExternalFilesDir(null)?.let { allowed.add(it) }
+            allowed.add(c.codeCacheDir)
+        }
+        if (!allowed.any { Fs.isInside(it, target) }) throw FileNotFoundException("路径不在允许范围：${target.absolutePath}")
         if (!target.exists()) throw FileNotFoundException("文件不存在：${target.absolutePath}")
 
         val flags = when (mode) {
@@ -63,20 +80,16 @@ class LocalFilesProvider : ContentProvider() {
         const val AUTHORITY = "org.doubao.files.local"
 
         fun uriFor(f: File): Uri {
-            val root = Environment.getExternalStorageDirectory()
-            val canonicalRoot = Fs.canonical(root)
-            val canonicalFile = Fs.canonical(f)
-            val rel = if (canonicalFile.startsWith(canonicalRoot)) {
-                canonicalFile.substring(canonicalRoot.length).trimStart(File.separatorChar)
+            val root = Fs.canonical(Environment.getExternalStorageDirectory())
+            val target = Fs.canonical(f)
+            val builder = Uri.Builder().scheme("content").authority(AUTHORITY)
+            return if (target.startsWith(root)) {
+                val rel = target.substring(root.length).trimStart(File.separatorChar)
+                builder.appendPath("ext").appendPath(rel).build()
             } else {
-                f.absolutePath.trimStart(File.separatorChar)
+                // cache / files 等应用私有位置：用绝对路径，provider 内部再做白名单校验
+                builder.appendPath("abs").appendPath(target.trimStart(File.separatorChar)).build()
             }
-            return Uri.Builder()
-                .scheme("content")
-                .authority(AUTHORITY)
-                .appendPath("ext")
-                .appendPath(rel)
-                .build()
         }
     }
 }

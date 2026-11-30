@@ -58,6 +58,12 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".PlayerActivity"
+            android:configChanges="orientation|screenSize|keyboardHidden|screenLayout"
+            android:exported="false"
+            android:theme="@android:style/Theme.Material.NoActionBar" />
+
         <!-- 供「打开 / 分享 / 安装」使用的本地文件 Provider -->
         <provider
             android:name=".LocalFilesProvider"
