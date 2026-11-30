@@ -126,6 +126,10 @@ class PlayerActivity : Activity() {
         titleText.layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         topBar.addView(titleText)
 
+        val share = Ui.button(this, "分享")
+        share.setOnClickListener { shareCurrent() }
+        topBar.addView(share)
+
         val del = Ui.button(this, "删除")
         del.setOnClickListener { confirmDelete() }
         topBar.addView(del)
@@ -232,7 +236,8 @@ class PlayerActivity : Activity() {
         audioName.text = f.name
         val isVideo = Fs.mime(f.name).startsWith("video/")
         audioBox.visibility = if (isVideo) View.GONE else View.VISIBLE
-        video.visibility = if (isVideo) View.VISIBLE else View.INVISIBLE
+        // 音频也保持 VideoView 可见：INVISIBLE 会让 surface 不被创建，MediaPlayer 永远 prepare 不了
+        video.visibility = View.VISIBLE
         prevBtn.isEnabled = index > 0
         nextBtn.isEnabled = index < list.size - 1
         try {
@@ -251,6 +256,42 @@ class PlayerActivity : Activity() {
         } catch (e: Exception) {
         }
         loadCurrent()
+    }
+
+    private fun shareCurrent() {
+        val f = current() ?: return
+        val items = ArrayList<String>()
+        val actions = ArrayList<() -> Unit>()
+        if (Link.connected()) {
+            items.add("推送到已连接设备（不阻塞，可继续操作）")
+            actions.add {
+                val n = Link.enqueue(listOf(f))
+                Toast.makeText(
+                    this,
+                    if (n > 0) "已加入发送队列：${f.name}" else "没有连上设备",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        items.add("系统分享")
+        actions.add { systemShare(f) }
+
+        AlertDialog.Builder(this)
+            .setTitle("分享")
+            .setItems(items.toTypedArray()) { _, which -> actions[which]() }
+            .show()
+    }
+
+    private fun systemShare(f: File) {
+        val intent = Intent(Intent.ACTION_SEND)
+            .setType(AppPicker.mimeOf(f))
+            .putExtra(Intent.EXTRA_STREAM, LocalFilesProvider.uriFor(f))
+            .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        try {
+            startActivity(Intent.createChooser(intent, "分享"))
+        } catch (e: Exception) {
+            Toast.makeText(this, "分享失败", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun confirmDelete() {

@@ -273,6 +273,29 @@ class ImageViewerActivity : Activity() {
 
     private fun shareCurrent() {
         val f = current() ?: return
+        val items = ArrayList<String>()
+        val actions = ArrayList<() -> Unit>()
+        if (Link.connected()) {
+            items.add("推送到已连接设备（不阻塞，可继续操作）")
+            actions.add {
+                val n = Link.enqueue(listOf(f))
+                Toast.makeText(
+                    this,
+                    if (n > 0) "已加入发送队列：${f.name}" else "没有连上设备",
+                    Toast.LENGTH_SHORT
+                ).show()
+            }
+        }
+        items.add("系统分享")
+        actions.add { systemShare(f) }
+
+        AlertDialog.Builder(this)
+            .setTitle("分享")
+            .setItems(items.toTypedArray()) { _, which -> actions[which]() }
+            .show()
+    }
+
+    private fun systemShare(f: File) {
         val intent = Intent(Intent.ACTION_SEND)
             .setType(AppPicker.mimeOf(f))
             .putExtra(Intent.EXTRA_STREAM, LocalFilesProvider.uriFor(f))

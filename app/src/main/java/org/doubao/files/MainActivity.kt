@@ -1025,20 +1025,11 @@ class MainActivity : Activity() {
     private fun pushSelected() {
         val targets = selected.toList()
         if (targets.isEmpty()) return
-        runTask("正在推送到已连接设备…") {
-            var ok = 0
-            var fail = 0
-            val errs = ArrayList<String>()
-            targets.forEach { f ->
-                val (success, msg) = Link.push(f)
-                if (success) ok++ else {
-                    fail++
-                    errs.add(msg)
-                }
-            }
-            "${if (fail == 0) "推送完成" else "部分失败"}：成功 $ok，失败 $fail" +
-                (if (errs.isNotEmpty()) "\n" + errs.first() else "")
-        }
+        val n = Link.enqueue(targets)
+        toast(
+            if (n > 0) "已加入发送队列：$n 项，可继续操作"
+            else "还没连上设备"
+        )
         exitSelection()
     }
 

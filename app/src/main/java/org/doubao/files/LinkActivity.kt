@@ -157,6 +157,12 @@ class LinkActivity : Activity() {
             root.setPadding(Ui.dp(this, 14f), baseTop + t, Ui.dp(this, 14f), baseBottom + b)
         }
 
+        Link.onQueueChange = { refresh() }
+        Link.onQueueIdle = { ok, fail ->
+            if (fail == 0 && ok > 0) toast("队列发送完成：$ok 个文件")
+            else if (fail > 0) toast("队列发送结束：成功 $ok，失败 $fail")
+        }
+
         Link.onReceive = { f ->
             received.add(0, f)
             renderReceived()
@@ -252,8 +258,18 @@ class LinkActivity : Activity() {
             } else {
                 statusText.text = "未连接"
                 statusText.setTextColor(Color.parseColor(Ui.MUTED))
-                detailText.text = "点「我当主机」生成连接码，或「加入对方」输入对方的地址"
+                detailText.text = "点「我当主机」生成连接码，或点「发现附近设备」自动找对方"
             }
+
+            val q = when {
+                Link.queueCurrent != null ->
+                    "\n发送中：${Link.queueCurrent} · 队列还剩 ${Link.queueRemaining}"
+                Link.queueRemaining > 0 -> "\n队列中还有 ${Link.queueRemaining} 个待发送"
+                Link.queueDone > 0 || Link.queueFailed > 0 ->
+                    "\n本次已发送 ${Link.queueDone} 个" + if (Link.queueFailed > 0) "，失败 ${Link.queueFailed} 个" else ""
+                else -> ""
+            }
+            detailText.text = detailText.text.toString() + q
         }
     }
 

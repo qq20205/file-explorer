@@ -25,6 +25,7 @@ import java.net.URL
 import java.net.URLEncoder
 import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.ConcurrentLinkedQueue
 import java.util.concurrent.Executors
 
 /**
@@ -77,6 +78,29 @@ object Link {
     private var server: ServerSocket? = null
     private var thread: Thread? = null
     private val pool = Executors.newFixedThreadPool(4)
+
+    // 发送队列：加入后立刻返回，真正的传输在后台串行跑，界面不阻塞
+    private val queue = ConcurrentLinkedQueue<File>()
+    private val sender = Executors.newSingleThreadExecutor()
+
+    @Volatile
+    var queueRemaining: Int = 0
+        private set
+
+    @Volatile
+    var queueDone: Int = 0
+        private set
+
+    @Volatile
+    var queueFailed: Int = 0
+        private set
+
+    @Volatile
+    var queueCurrent: String? = null
+        private set
+
+    var onQueueChange: (() -> Unit)? = null
+    var onQueueIdle: ((Int, Int) -> Unit)? = null
     private val main = Handler(Looper.getMainLooper())
 
     fun connected(): Boolean = peerIp != null && peerPort > 0 && token != null
@@ -213,7 +237,50 @@ object Link {
     fun disconnect() {
         peerIp = null
         peerPort = 0
+        clearQueue()
         notifyPeer()
+    }
+
+    /** 加入发送队列，立刻返回；返回实际入队的数量（0 表示没连上） */
+    fun enqueue(files: List<File>): Int {
+        if (!connected()) return 0
+        val usable = files.filter { it.exists() && it.canRead() }
+        if (usable.isEmpty()) return 0
+        queue.addAll(usable)
+        queueRemaining = queue.size
+        notifyQueue()
+        sender.execute { drain() }
+        return usable.size
+    }
+
+    fun clearQueue() {
+        queue.clear()
+        queueRemaining = 0
+        queueCurrent = null
+        notifyQueue()
+    }
+
+    private fun drain() {
+        while (true) {
+            val f = queue.poll() ?: break
+            queueCurrent = f.name
+            queueRemaining = queue.size + 1
+            notifyQueue()
+            val ok = try {
+                push(f).first
+            } catch (e: Exception) {
+                false
+            }
+            if (ok) queueDone++ else queueFailed++
+            queueCurrent = null
+            queueRemaining = queue.size
+            notifyQueue()
+        }
+        main.post { onQueueIdle?.invoke(queueDone, queueFailed) }
+    }
+
+    private fun notifyQueue() {
+        main.post { onQueueChange?.invoke() }
     }
 
     private fun notifyPeer() {
