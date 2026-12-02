@@ -623,22 +623,61 @@ class MainActivity : Activity() {
             return
         }
         val size = Fs.humanSize(apk.length())
-        AlertDialog.Builder(this)
+
+        val box = LinearLayout(this)
+        box.orientation = LinearLayout.VERTICAL
+        box.setPadding(Ui.dp(this, 4f), Ui.dp(this, 4f), Ui.dp(this, 4f), Ui.dp(this, 6f))
+
+        val desc = TextView(this)
+        desc.text = "本机这份安装包：${apk.name}\n大小 $size，签名不变，装上去和这台完全一样。\n对方手机需要允许「安装未知来源应用」。"
+        desc.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        desc.setTextColor(Color.parseColor("#BBBBBB"))
+        desc.setLineSpacing(0f, 1.3f)
+        desc.setPadding(Ui.dp(this, 20f), Ui.dp(this, 6f), Ui.dp(this, 20f), Ui.dp(this, 10f))
+        box.addView(desc)
+
+        val dialog = AlertDialog.Builder(this)
             .setTitle("装到没这个软件的手机")
-            .setMessage("本机这份安装包：${
-                apk.name
-            }\n大小 $size，签名不变，装上去和这台完全一样。\n\n对方手机需要允许「安装未知来源应用」。")
-            .setItems(
-                arrayOf(
-                    "1. 同一 WiFi 下载（对方浏览器直接下）",
-                    "2. 直接分享（微信 / QQ / 蓝牙 / 手机互传）",
-                    "3. 存到 Download 目录"
-                )
-            ) { _, i ->
+            .setView(box)
+            .setNegativeButton("关闭", null)
+            .create()
+
+        val labels = arrayOf(
+            "1  同一 WiFi 下载（对方浏览器打开就下）",
+            "2  直接分享（微信 / 蓝牙 / 互传）",
+            "3  存到 Download 目录"
+        )
+        val hints = arrayOf(
+            "不用数据线，两台手机连同一个 WiFi",
+            "发到对方微信、QQ 或蓝牙接收",
+            "落到 /sdcard/Download，再用任何方式拷走"
+        )
+
+        for (i in labels.indices) {
+            val row = LinearLayout(this)
+            row.orientation = LinearLayout.VERTICAL
+            row.setPadding(Ui.dp(this, 20f), Ui.dp(this, 13f), Ui.dp(this, 20f), Ui.dp(this, 13f))
+            row.isClickable = true
+
+            val t1 = TextView(this)
+            t1.text = labels[i]
+            t1.setTextSize(TypedValue.COMPLEX_UNIT_SP, 15f)
+            t1.setTextColor(Color.parseColor("#F2F2F2"))
+            row.addView(t1)
+
+            val t2 = TextView(this)
+            t2.text = hints[i]
+            t2.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+            t2.setTextColor(Color.parseColor("#8C8C8C"))
+            t2.setPadding(0, Ui.dp(this, 3f), 0, 0)
+            row.addView(t2)
+
+            row.setOnClickListener {
+                dialog.dismiss()
                 when (i) {
                     0 -> serveSelfApk(apk)
                     1 -> if (!InstallSelf.share(this, apk)) toast("没有可用的分享应用")
-                    2 -> {
+                    else -> {
                         Task.run({ InstallSelf.saveToDownload(this, apk) }) { r ->
                             r.onSuccess { f ->
                                 if (f == null) toast("保存失败，检查存储权限")
@@ -649,7 +688,13 @@ class MainActivity : Activity() {
                     }
                 }
             }
-            .show()
+            box.addView(row)
+
+            val line = View(this)
+            line.setBackgroundColor(Color.parseColor("#33FFFFFF"))
+            box.addView(line, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 1))
+        }
+        dialog.show()
     }
 
     private fun serveSelfApk(apk: File) {
