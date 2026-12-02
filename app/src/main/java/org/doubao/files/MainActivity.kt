@@ -653,18 +653,18 @@ class MainActivity : Activity() {
     }
 
     private fun serveSelfApk(apk: File) {
-        if (HttpShare.running) HttpShare.stop()
-        if (!HttpShare.start(apk)) {
-            toast(HttpShare.lastError ?: "启动下载服务失败")
+        val err = SelfServer.start(apk, InstallSelf.versionName(this))
+        if (err.isNotEmpty()) {
+            toast(err)
             return
         }
-        val ips = HttpShare.ips()
+        val ips = SelfServer.ips()
         if (ips.isEmpty()) {
-            HttpShare.stop()
+            SelfServer.stop()
             toast("没连上 WiFi，先连同一个 WiFi 或开热点再试")
             return
         }
-        val urls = ips.map { HttpShare.urlFor(it) }
+        val urls = ips.map { SelfServer.urlFor(it) }
         AlertDialog.Builder(this)
             .setTitle("对方手机这样下载")
             .setMessage(
@@ -679,7 +679,7 @@ class MainActivity : Activity() {
                 toast("已复制：" + urls[0])
             }
             .setNeutralButton("停止分享") { _, _ ->
-                HttpShare.stop()
+                SelfServer.stop()
                 toast("已停止局域网下载")
             }
             .setNegativeButton("关闭", null)
