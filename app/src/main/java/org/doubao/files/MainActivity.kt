@@ -615,9 +615,81 @@ class MainActivity : Activity() {
             .show()
     }
 
+    private fun showSelfInstall() {
+        val apk: File = try {
+            InstallSelf.apkFile(this)
+        } catch (e: Exception) {
+            toast(e.message ?: "导出安装包失败")
+            return
+        }
+        val size = Fs.humanSize(apk.length())
+        AlertDialog.Builder(this)
+            .setTitle("装到没这个软件的手机")
+            .setMessage("本机这份安装包：${
+                apk.name
+            }\n大小 $size，签名不变，装上去和这台完全一样。\n\n对方手机需要允许「安装未知来源应用」。")
+            .setItems(
+                arrayOf(
+                    "1. 同一 WiFi 下载（对方浏览器直接下）",
+                    "2. 直接分享（微信 / QQ / 蓝牙 / 手机互传）",
+                    "3. 存到 Download 目录"
+                )
+            ) { _, i ->
+                when (i) {
+                    0 -> serveSelfApk(apk)
+                    1 -> if (!InstallSelf.share(this, apk)) toast("没有可用的分享应用")
+                    2 -> {
+                        Task.run({ InstallSelf.saveToDownload(this, apk) }) { r ->
+                            r.onSuccess { f ->
+                                if (f == null) toast("保存失败，检查存储权限")
+                                else toast("已存到 " + f.parentFile?.absolutePath + "/" + f.name)
+                            }
+                            r.onFailure { ex -> toast(ex.message ?: "保存失败") }
+                        }
+                    }
+                }
+            }
+            .show()
+    }
+
+    private fun serveSelfApk(apk: File) {
+        if (HttpShare.running) HttpShare.stop()
+        if (!HttpShare.start(apk)) {
+            toast(HttpShare.lastError ?: "启动下载服务失败")
+            return
+        }
+        val ips = HttpShare.ips()
+        if (ips.isEmpty()) {
+            HttpShare.stop()
+            toast("没连上 WiFi，先连同一个 WiFi 或开热点再试")
+            return
+        }
+        val urls = ips.map { HttpShare.urlFor(it) }
+        AlertDialog.Builder(this)
+            .setTitle("对方手机这样下载")
+            .setMessage(
+                "两台手机连同一个 WiFi（或你开热点让对方连）。\n\n" +
+                    "在对方手机浏览器里输入：\n" + urls.joinToString("\n") +
+                    "\n\n打开就是一键下载，下完点开安装。\n" +
+                    "下载页只有这一个安装包，别人看不到你手机里的其它文件。"
+            )
+            .setPositiveButton("复制地址") { _, _ ->
+                val cm = getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                cm.setPrimaryClip(android.content.ClipData.newPlainText("下载地址", urls[0]))
+                toast("已复制：" + urls[0])
+            }
+            .setNeutralButton("停止分享") { _, _ ->
+                HttpShare.stop()
+                toast("已停止局域网下载")
+            }
+            .setNegativeButton("关闭", null)
+            .show()
+    }
+
     private fun showMainMenu() {
         val items = ArrayList<String>()
         items.add("已安装应用")
+        items.add("装到别的手机（导出本机安装包）")
         items.add("当前位置信息")
         items.add("打开方式设置")
         items.add("隐藏文件：" + if (showHidden) "显示中" else "已隐藏")
@@ -630,18 +702,19 @@ class MainActivity : Activity() {
             .setItems(items.toTypedArray()) { _, which ->
                 when (which) {
                     0 -> startActivity(Intent(this, AppsActivity::class.java))
-                    1 -> showDetail()
-                    2 -> openWithSettings()
-                    3 -> {
+                    1 -> showSelfInstall()
+                    2 -> showDetail()
+                    3 -> openWithSettings()
+                    4 -> {
                         showHidden = !showHidden
                         savePrefs()
                         refresh()
                         updateChrome()
                     }
-                    4 -> switchVolume()
-                    5 -> openFirstExisting("Download", "Downloads")
-                    6 -> setAsReceiveDir()
-                    7 -> if (rootGranted == true) {
+                    5 -> switchVolume()
+                    6 -> openFirstExisting("Download", "Downloads")
+                    7 -> setAsReceiveDir()
+                    8 -> if (rootGranted == true) {
                         AlertDialog.Builder(this)
                             .setTitle("root 目录")
                             .setItems(arrayOf("/data", "/system", "/data/app")) { _, i ->

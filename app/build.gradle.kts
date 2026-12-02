@@ -11,8 +11,8 @@ android {
         applicationId = "org.doubao.files"
         minSdk = 24
         targetSdk = 35
-        versionCode = 13
-        versionName = "1.12"
+        versionCode = 14
+        versionName = "1.13"
     }
 
     // 固定签名：debug 也用这把 key，否则每次 CI 生成新的调试 key，
